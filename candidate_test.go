@@ -64,8 +64,8 @@ func TestCandidatePriority(t *testing.T) {
 		{Candidate: &CandidatePeerReflexive{candidateBase: candidateBase{candidateType: CandidateTypePeerReflexive, component: ComponentRTP, networkType: NetworkTypeTCP6, tcpType: TCPTypeActive}}, WantPriority: 1402939647},
 		{Candidate: &CandidatePeerReflexive{candidateBase: candidateBase{candidateType: CandidateTypePeerReflexive, component: ComponentRTP, networkType: NetworkTypeTCP6, tcpType: TCPTypePassive}}, WantPriority: 1398745343},
 		{Candidate: &CandidateServerReflexive{candidateBase: candidateBase{candidateType: CandidateTypeServerReflexive, component: ComponentRTP}}, WantPriority: 1694441215},
-		{Candidate: &CandidateRelay{candidateBase: candidateBase{candidateType: CandidateTypeRelay, component: ComponentRTP, relayLocalPreference: relayProtocolPreference(udp)}}, WantPriority: 1023},
-		{Candidate: &CandidateRelay{candidateBase: candidateBase{candidateType: CandidateTypeRelay, component: ComponentRTP, relayLocalPreference: relayProtocolPreference(tcp)}}, WantPriority: 511},
+		{Candidate: &CandidateRelay{candidateBase: candidateBase{candidateType: CandidateTypeRelay, component: ComponentRTP, relayLocalPreference: relayProtocolPreference(udp)}}, WantPriority: 8331007},
+		{Candidate: &CandidateRelay{candidateBase: candidateBase{candidateType: CandidateTypeRelay, component: ComponentRTP, relayLocalPreference: relayProtocolPreference(tcp)}}, WantPriority: 4136703},
 	} {
 		require.Equal(t, test.Candidate.Priority(), test.WantPriority)
 	}

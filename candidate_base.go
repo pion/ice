@@ -166,7 +166,9 @@ func (c *candidateBase) SetComponent(component uint16) {
 // preference, since Pion has no adapter types.
 func (c *candidateBase) LocalPreference() uint16 { //nolint:cyclop
 	if c.candidateType == CandidateTypeRelay {
-		return c.relayLocalPreference
+		otherPref := (maxRelayLocalPreferenceStep-uint16(c.localPreferenceStep))<<8 | c.addressPrecedence()
+
+		return (1<<13)*c.relayLocalPreference + otherPref
 	}
 
 	if c.NetworkType().IsTCP() {
@@ -245,8 +247,9 @@ func (c *candidateBase) LocalPreference() uint16 { //nolint:cyclop
 }
 
 const (
-	maxLocalPreferenceStep    = 0xFF
-	maxTCPLocalPreferenceStep = 0x1F
+	maxLocalPreferenceStep      = 0xFF
+	maxTCPLocalPreferenceStep   = 0x1F
+	maxRelayLocalPreferenceStep = 0x1F
 )
 
 func (c *candidateBase) addressPrecedence() uint16 {
@@ -255,10 +258,13 @@ func (c *candidateBase) addressPrecedence() uint16 {
 
 func (c *candidateBase) lowerLocalPreference() bool {
 	maxStep := uint8(maxLocalPreferenceStep)
-	if c.NetworkType().IsTCP() {
+	switch {
+	case c.candidateType == CandidateTypeRelay:
+		maxStep = maxRelayLocalPreferenceStep
+	case c.NetworkType().IsTCP():
 		maxStep = maxTCPLocalPreferenceStep
 	}
-	if c.candidateType == CandidateTypeRelay || c.localPreferenceStep >= maxStep {
+	if c.localPreferenceStep >= maxStep {
 		return false
 	}
 	c.localPreferenceStep++
