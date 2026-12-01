@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"strconv"
@@ -2288,6 +2289,41 @@ func TestLiteLocalCandidatePrioritiesDoNotDependOnGatherOrder(t *testing.T) {
 
 			require.Greater(t, ipv4First["2001:db8::1"], ipv4First["192.0.2.1"])
 		})
+	}
+}
+
+func TestRelayLocalCandidatePrioritiesKeepProtocolPref(t *testing.T) {
+	agent := &Agent{localCandidates: make(map[NetworkType][]Candidate), log: logging.NewDefaultLoggerFactory().NewLogger("ice")}
+
+	priorities := make(map[uint32]struct{})
+	lowestOfPreviousProtocol := uint32(math.MaxUint32)
+	for _, protocol := range []string{udp, relayProtocolDTLS, tcp, relayProtocolTLS} {
+		lowest := uint32(math.MaxUint32)
+		for i := range maxRelayLocalPreferenceStep + 2 {
+			candidate, err := NewCandidateRelay(&CandidateRelayConfig{
+				Network:       udp,
+				Address:       "192.0.2." + strconv.Itoa(i+1),
+				Port:          10000,
+				Component:     ComponentRTP,
+				RelayProtocol: protocol,
+			})
+			require.NoError(t, err)
+
+			agent.setUniqueCandidatePriority(candidate)
+			agent.localCandidates[candidate.NetworkType()] = append(agent.localCandidates[candidate.NetworkType()], candidate)
+
+			require.Equal(
+				t, relayProtocolPreference(protocol), candidate.LocalPreference()>>13,
+				"protocol pref of %s candidate %d", protocol, i,
+			)
+			require.Less(t, candidate.Priority(), lowestOfPreviousProtocol, "%s candidate %d", protocol, i)
+			if i <= maxRelayLocalPreferenceStep {
+				require.NotContains(t, priorities, candidate.Priority())
+				priorities[candidate.Priority()] = struct{}{}
+			}
+			lowest = min(lowest, candidate.Priority())
+		}
+		lowestOfPreviousProtocol = lowest
 	}
 }
 

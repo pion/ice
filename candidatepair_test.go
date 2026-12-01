@@ -37,8 +37,8 @@ func TestCandidatePairPriority(t *testing.T) {
 		{Pair: newCandidatePair(hostCandidate(), prflxCandidate(), false), WantPriority: 7998145546197868287},
 		{Pair: newCandidatePair(hostCandidate(), srflxCandidate(), true), WantPriority: 7277569605986361088},
 		{Pair: newCandidatePair(hostCandidate(), srflxCandidate(), false), WantPriority: 7277569605986361087},
-		{Pair: newCandidatePair(hostCandidate(), relayCandidate(), true), WantPriority: 4398012840448},
-		{Pair: newCandidatePair(hostCandidate(), relayCandidate(), false), WantPriority: 4398012840447},
+		{Pair: newCandidatePair(hostCandidate(), relayCandidate(), true), WantPriority: 35781406860713728},
+		{Pair: newCandidatePair(hostCandidate(), relayCandidate(), false), WantPriority: 35781406860713727},
 	} {
 		require.Equal(t, test.Pair.priority(), test.WantPriority)
 	}
