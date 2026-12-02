@@ -32,7 +32,8 @@ func TestMultiTCPMux_Recv(t *testing.T) {
 					_ = listener.Close()
 				}()
 
-				tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20, WriteBufferSize: bufSize})
+				tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20, WriteBufferSize: bufSize})
+				require.NoError(t, err)
 				defer func() {
 					_ = tcpMux.Close()
 				}()
@@ -40,7 +41,8 @@ func TestMultiTCPMux_Recv(t *testing.T) {
 				require.NotNil(t, tcpMux.LocalAddr(), "tcpMux.LocalAddr() is nil")
 			}
 
-			multiMux := NewMultiTCPMuxDefault(muxInstances...)
+			multiMux, err := NewMultiTCPMuxDefault(muxInstances...)
+			require.NoError(t, err)
 			defer func() {
 				_ = multiMux.Close()
 			}()
@@ -83,6 +85,22 @@ func TestMultiTCPMux_Recv(t *testing.T) {
 	}
 }
 
+func TestMultiTCPMux_NoMuxes(t *testing.T) {
+	multi, err := NewMultiTCPMuxDefault()
+
+	require.Nil(t, multi)
+	require.ErrorIs(t, err, errNoTCPMux)
+}
+
+func TestMultiTCPMux_GetConnByUfrag_NoMuxes(t *testing.T) {
+	muxNilInstances := []TCPMux{nil}
+
+	multi, err := NewMultiTCPMuxDefault(muxNilInstances...)
+
+	require.Nil(t, multi)
+	require.ErrorIs(t, err, errNilTCPMux)
+}
+
 func TestMultiTCPMux_NoDeadlockWhenClosingUnusedPacketConn(t *testing.T) {
 	defer test.CheckRoutines(t)()
 
@@ -96,15 +114,17 @@ func TestMultiTCPMux_NoDeadlockWhenClosingUnusedPacketConn(t *testing.T) {
 			_ = listener.Close()
 		}()
 
-		tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20})
+		tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20})
+		require.NoError(t, err)
 		defer func() {
 			_ = tcpMux.Close()
 		}()
 		tcpMuxInstances = append(tcpMuxInstances, tcpMux)
 	}
-	muxMulti := NewMultiTCPMuxDefault(tcpMuxInstances...)
+	muxMulti, err := NewMultiTCPMuxDefault(tcpMuxInstances...)
+	require.NoError(t, err)
 
-	_, err := muxMulti.GetAllConns("test", false, net.IP{127, 0, 0, 1})
+	_, err = muxMulti.GetAllConns("test", false, net.IP{127, 0, 0, 1})
 	require.NoError(t, err, "error getting conn by ufrag")
 
 	require.NoError(t, muxMulti.Close(), "error closing tcpMux")
@@ -112,14 +132,6 @@ func TestMultiTCPMux_NoDeadlockWhenClosingUnusedPacketConn(t *testing.T) {
 	conn, err := muxMulti.GetAllConns("test", false, net.IP{127, 0, 0, 1})
 	require.Nil(t, conn, "should receive nil because mux is closed")
 	require.Equal(t, io.ErrClosedPipe, err, "should receive error because mux is closed")
-}
-
-func TestMultiTCPMux_GetConnByUfrag_NoMuxes(t *testing.T) {
-	multi := NewMultiTCPMuxDefault() // no muxes
-
-	pc, err := multi.GetConnByUfrag("ufrag", false, net.IP{127, 0, 0, 1})
-	require.Nil(t, pc)
-	require.ErrorIs(t, err, errNoTCPMuxAvailable)
 }
 
 func TestMultiTCPMux_GetConnByUfrag_FromAnyMux(t *testing.T) {
@@ -131,7 +143,8 @@ func TestMultiTCPMux_GetConnByUfrag_FromAnyMux(t *testing.T) {
 		_ = l1.Close()
 	}()
 
-	mux1 := NewTCPMuxDefault(TCPMuxParams{Listener: l1, Logger: logger, ReadBufferSize: 8})
+	mux1, err := NewTCPMuxDefault(TCPMuxParams{Listener: l1, Logger: logger, ReadBufferSize: 8})
+	require.NoError(t, err)
 	defer func() {
 		_ = mux1.Close()
 	}()
@@ -142,12 +155,14 @@ func TestMultiTCPMux_GetConnByUfrag_FromAnyMux(t *testing.T) {
 		_ = l2.Close()
 	}()
 
-	mux2 := NewTCPMuxDefault(TCPMuxParams{Listener: l2, Logger: logger, ReadBufferSize: 8})
+	mux2, err := NewTCPMuxDefault(TCPMuxParams{Listener: l2, Logger: logger, ReadBufferSize: 8})
+	require.NoError(t, err)
 	defer func() {
 		_ = mux2.Close()
 	}()
 
-	multi := NewMultiTCPMuxDefault(mux1, mux2)
+	multi, err := NewMultiTCPMuxDefault(mux1, mux2)
+	require.NoError(t, err)
 	defer func() { _ = multi.Close() }()
 
 	pc, err := multi.GetConnByUfrag("myufrag", false, net.IP{127, 0, 0, 1})
@@ -166,15 +181,6 @@ func TestMultiTCPMux_GetConnByUfrag_FromAnyMux(t *testing.T) {
 	isFromMux1 := pcAddr.Port == m1Addr.Port && pcAddr.IP.Equal(m1Addr.IP)
 	isFromMux2 := pcAddr.Port == m2Addr.Port && pcAddr.IP.Equal(m2Addr.IP)
 	require.True(t, isFromMux1 || isFromMux2, "conn must come from one of the underlying muxes")
-}
-
-func TestMultiTCPMux_GetAllConns_NoMuxes(t *testing.T) {
-	multi := NewMultiTCPMuxDefault() // no underlying TCPMux instances
-
-	conns, err := multi.GetAllConns("ufrag", false, net.IP{127, 0, 0, 1})
-
-	require.Nil(t, conns)
-	require.ErrorIs(t, err, errNoTCPMuxAvailable)
 }
 
 var (
@@ -200,7 +206,8 @@ func TestMultiTCPMux_Close_PropagatesError_FromWrappedMux(t *testing.T) {
 	// first mux: normal close (nil)
 	l1, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IP{127, 0, 0, 1}, Port: 0})
 	require.NoError(t, err)
-	mux1 := NewTCPMuxDefault(TCPMuxParams{Listener: l1, Logger: logger, ReadBufferSize: 8})
+	mux1, err := NewTCPMuxDefault(TCPMuxParams{Listener: l1, Logger: logger, ReadBufferSize: 8})
+	require.NoError(t, err)
 	defer func() {
 		_ = mux1.Close()
 	}()
@@ -208,13 +215,15 @@ func TestMultiTCPMux_Close_PropagatesError_FromWrappedMux(t *testing.T) {
 	// second mux: Close() returns injected error
 	l2, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IP{127, 0, 0, 1}, Port: 0})
 	require.NoError(t, err)
-	mux2Real := NewTCPMuxDefault(TCPMuxParams{Listener: l2, Logger: logger, ReadBufferSize: 8})
+	mux2Real, err := NewTCPMuxDefault(TCPMuxParams{Listener: l2, Logger: logger, ReadBufferSize: 8})
+	require.NoError(t, err)
 	defer func() {
 		_ = mux2Real.Close()
 	}()
 	mux2 := &closeErrTCPMux{TCPMux: mux2Real, ret: errTCPMuxCloseBoom}
 
-	multi := NewMultiTCPMuxDefault(mux1, mux2)
+	multi, err := NewMultiTCPMuxDefault(mux1, mux2)
+	require.NoError(t, err)
 
 	got := multi.Close()
 	require.ErrorIs(t, got, errTCPMuxCloseBoom)
@@ -226,7 +235,8 @@ func TestMultiTCPMux_Close_LastErrorWins_FromWrappedMuxes(t *testing.T) {
 	// first mux: error1
 	la, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IP{127, 0, 0, 1}, Port: 0})
 	require.NoError(t, err)
-	mux1Real := NewTCPMuxDefault(TCPMuxParams{Listener: la, Logger: logger, ReadBufferSize: 8})
+	mux1Real, err := NewTCPMuxDefault(TCPMuxParams{Listener: la, Logger: logger, ReadBufferSize: 8})
+	require.NoError(t, err)
 	defer func() {
 		_ = mux1Real.Close()
 	}()
@@ -235,13 +245,15 @@ func TestMultiTCPMux_Close_LastErrorWins_FromWrappedMuxes(t *testing.T) {
 	// second mux: error2 (last error should be returned)
 	lb, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IP{127, 0, 0, 1}, Port: 0})
 	require.NoError(t, err)
-	mux2Real := NewTCPMuxDefault(TCPMuxParams{Listener: lb, Logger: logger, ReadBufferSize: 8})
+	mux2Real, err := NewTCPMuxDefault(TCPMuxParams{Listener: lb, Logger: logger, ReadBufferSize: 8})
+	require.NoError(t, err)
 	defer func() {
 		_ = mux2Real.Close()
 	}()
 	mux2 := &closeErrTCPMux{TCPMux: mux2Real, ret: errTCPMuxCloseSecond}
 
-	multi := NewMultiTCPMuxDefault(mux1, mux2)
+	multi, err := NewMultiTCPMuxDefault(mux1, mux2)
+	require.NoError(t, err)
 
 	got := multi.Close()
 	require.ErrorIs(t, got, errTCPMuxCloseSecond)

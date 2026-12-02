@@ -118,7 +118,8 @@ func TestActiveTCP(t *testing.T) {
 
 			loggerFactory := logging.NewDefaultLoggerFactory()
 
-			tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("passive-ice-tcp-mux"), ReadBufferSize: 20})
+			tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("passive-ice-tcp-mux"), ReadBufferSize: 20})
+			require.NoError(t, err)
 
 			defer func() {
 				_ = tcpMux.Close()

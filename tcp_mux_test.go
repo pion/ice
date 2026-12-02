@@ -31,8 +31,8 @@ func TestTCPMux_Recv(t *testing.T) {
 				_ = listener.Close()
 			}()
 
-			tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20, WriteBufferSize: bufSize})
-
+			tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20, WriteBufferSize: bufSize})
+			require.NoError(t, err)
 			defer func() {
 				_ = tcpMux.Close()
 			}()
@@ -78,6 +78,13 @@ func TestTCPMux_Recv(t *testing.T) {
 	}
 }
 
+func TestTCPMux_NilTCPMuxParamsListener(t *testing.T) {
+	tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: nil, Logger: logging.NewDefaultLoggerFactory().NewLogger("ice"), ReadBufferSize: 20})
+
+	require.Nil(t, tcpMux)
+	require.ErrorIs(t, err, errNilTCPMuxParamsListener)
+}
+
 func TestTCPMux_NoDeadlockWhenClosingUnusedPacketConn(t *testing.T) {
 	defer test.CheckRoutines(t)()
 
@@ -89,7 +96,8 @@ func TestTCPMux_NoDeadlockWhenClosingUnusedPacketConn(t *testing.T) {
 		_ = listener.Close()
 	}()
 
-	tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20})
+	tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20})
+	require.NoError(t, err)
 
 	defer func() {
 		_ = tcpMux.Close()
@@ -119,7 +127,8 @@ func TestTCPMux_FirstPacketTimeout(t *testing.T) {
 		_ = listener.Close()
 	}()
 
-	tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20, FirstStunBindTimeout: time.Second})
+	tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20, FirstStunBindTimeout: time.Second})
+	require.NoError(t, err)
 	defer func() {
 		_ = tcpMux.Close()
 	}()
@@ -151,7 +160,8 @@ func TestTCPMux_NoLeakForConnectionFromStun(t *testing.T) {
 		_ = listener.Close()
 	}()
 
-	tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20, AliveDurationForConnFromStun: time.Second})
+	tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: loggerFactory.NewLogger("ice"), ReadBufferSize: 20, AliveDurationForConnFromStun: time.Second})
+	require.NoError(t, err)
 
 	defer func() {
 		_ = tcpMux.Close()
@@ -236,7 +246,8 @@ func TestTCPMux_GetConnByUfrag_SharedRefcount(t *testing.T) {
 		_ = listener.Close()
 	}()
 
-	tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: logging.NewDefaultLoggerFactory().NewLogger("ice"), ReadBufferSize: 20})
+	tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: logging.NewDefaultLoggerFactory().NewLogger("ice"), ReadBufferSize: 20})
+	require.NoError(t, err)
 	defer func() {
 		_ = tcpMux.Close()
 	}()

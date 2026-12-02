@@ -304,7 +304,8 @@ func TestLoopbackCandidate(t *testing.T) {
 	defer func() {
 		_ = unspecConn.Close()
 	}()
-	muxUnspecDefault := NewUDPMuxDefault(UDPMuxParams{UDPConn: unspecConn})
+	muxUnspecDefault, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: unspecConn})
+	require.NoError(t, err)
 
 	testCases := []testCase{
 		{name: "mux should not have loopback candidate", agentConfig: []AgentOption{WithUDPMux(mux)}, loExpected: false},
@@ -379,7 +380,8 @@ func TestSTUNConcurrency(t *testing.T) {
 		_ = listener.Close()
 	}()
 
-	tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: logging.NewDefaultLoggerFactory().NewLogger("ice"), ReadBufferSize: 8})
+	tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: logging.NewDefaultLoggerFactory().NewLogger("ice"), ReadBufferSize: 8})
+	require.NoError(t, err)
 	defer func() {
 		_ = tcpMux.Close()
 	}()
@@ -1863,7 +1865,8 @@ func TestMultiUDPMuxUsage(t *testing.T) {
 		}()
 
 		expectedPorts = append(expectedPorts, portFromAddr(t, conn.LocalAddr()))
-		muxDefault := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn})
+		muxDefault, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn})
+		require.NoError(t, err)
 		udpMuxInstances = append(udpMuxInstances, muxDefault)
 		idx := i
 		defer func() {
@@ -1871,7 +1874,9 @@ func TestMultiUDPMuxUsage(t *testing.T) {
 		}()
 	}
 	agentGatherOptions := []GatherOption{WithNetworkTypes([]NetworkType{NetworkTypeUDP4, NetworkTypeUDP6}), WithCandidateTypes([]CandidateType{CandidateTypeHost})}
-	agent, err := NewAgent(WithUDPMux(NewMultiUDPMuxDefault(udpMuxInstances...)))
+	multiMux, err := NewMultiUDPMuxDefault(udpMuxInstances...)
+	require.NoError(t, err)
+	agent, err := NewAgent(WithUDPMux(multiMux))
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, agent.Close())
@@ -2015,7 +2020,8 @@ func TestGatherAddressRewriteAppendHostMux(t *testing.T) { //nolint:cyclop
 				for range testCase.muxes {
 					listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: localIP})
 					require.NoError(t, err)
-					child := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 20})
+					child, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 20})
+					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, child.Close()) })
 					addr, ok := listener.Addr().(*net.TCPAddr)
 					require.True(t, ok)
@@ -2023,8 +2029,10 @@ func TestGatherAddressRewriteAppendHostMux(t *testing.T) { //nolint:cyclop
 					muxes = append(muxes, child)
 				}
 				mux := muxes[0]
+				var err error
 				if testCase.muxes > 1 {
-					mux = NewMultiTCPMuxDefault(muxes...)
+					mux, err = NewMultiTCPMuxDefault(muxes...)
+					require.NoError(t, err)
 				}
 				options = append(options, WithTCPMux(mux))
 			} else {
@@ -2032,14 +2040,16 @@ func TestGatherAddressRewriteAppendHostMux(t *testing.T) { //nolint:cyclop
 				for range testCase.muxes {
 					conn, err := net.ListenUDP(udp, &net.UDPAddr{IP: localIP})
 					require.NoError(t, err)
-					child := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn})
+					child, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn})
+					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, child.Close()) })
 					addr, ok := conn.LocalAddr().(*net.UDPAddr)
 					require.True(t, ok)
 					ports = append(ports, addr.Port)
 					muxes = append(muxes, child)
 				}
-				mux := NewMultiUDPMuxDefault(muxes...)
+				mux, err := NewMultiUDPMuxDefault(muxes...)
+				require.NoError(t, err)
 				options = append(options, WithUDPMux(mux))
 			}
 			agent, err := NewAgent(options...)
@@ -2263,14 +2273,17 @@ func TestMultiTCPMuxUsage(t *testing.T) {
 		}()
 
 		expectedPorts = append(expectedPorts, portFromAddr(t, listener.Addr()))
-		tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 8})
+		tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 8})
+		require.NoError(t, err)
 		defer func() {
 			_ = tcpMux.Close()
 		}()
 		tcpMuxInstances = append(tcpMuxInstances, tcpMux)
 	}
 	agentGatherOptions := []GatherOption{WithNetworkTypes(supportedNetworkTypes()), WithCandidateTypes([]CandidateType{CandidateTypeHost})}
-	agent, err := NewAgent(WithTCPMux(NewMultiTCPMuxDefault(tcpMuxInstances...)))
+	multiMux, err := NewMultiTCPMuxDefault(tcpMuxInstances...)
+	require.NoError(t, err)
+	agent, err := NewAgent(WithTCPMux(multiMux))
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, agent.Close())

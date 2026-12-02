@@ -94,11 +94,15 @@ type UDPMuxParams struct {
 }
 
 // NewUDPMuxDefault creates an implementation of UDPMux.
-func NewUDPMuxDefault(params UDPMuxParams) *UDPMuxDefault {
+func NewUDPMuxDefault(params UDPMuxParams) (*UDPMuxDefault, error) {
+	if params.UDPConn == nil {
+		return nil, errNilUDPMuxParamsUDPConn
+	}
+
 	mux := newUDPMuxDefault(params)
 	go mux.connWorker()
 
-	return mux
+	return mux, nil
 }
 
 func newUDPMuxDefault(params UDPMuxParams) *UDPMuxDefault {
