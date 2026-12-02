@@ -53,7 +53,11 @@ type UniversalUDPMuxParams struct {
 }
 
 // NewUniversalUDPMuxDefault creates an implementation of UniversalUDPMux embedding UDPMux.
-func NewUniversalUDPMuxDefault(params UniversalUDPMuxParams) *UniversalUDPMuxDefault {
+func NewUniversalUDPMuxDefault(params UniversalUDPMuxParams) (*UniversalUDPMuxDefault, error) {
+	if params.UDPConn == nil {
+		return nil, errNilUniversalUDPMuxParamsUDPConn
+	}
+
 	if params.Logger == nil {
 		params.Logger = logging.NewDefaultLoggerFactory().NewLogger("ice")
 	}
@@ -92,7 +96,7 @@ func NewUniversalUDPMuxDefault(params UniversalUDPMuxParams) *UniversalUDPMuxDef
 	mux.UDPMuxDefault = newUDPMuxDefault(udpMuxParams)
 	go mux.connWorker()
 
-	return mux
+	return mux, nil
 }
 
 // udpConn is a wrapper around UDPMux conn that overrides ReadFrom and handles STUN/TURN packets.

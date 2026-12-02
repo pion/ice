@@ -62,7 +62,8 @@ func (b *deadlineBlockingPacketConn) SetWriteDeadline(t time.Time) error {
 func TestUDPMuxWriteWatchdogIdleClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pc := newDeadlineBlockingPacketConn()
-		mux := NewUDPMuxDefault(UDPMuxParams{UDPConn: pc})
+		mux, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: pc})
+		require.NoError(t, err)
 		defer func() { require.NoError(t, mux.Close()) }()
 		idle, err := mux.GetConn("idle", pc.LocalAddr())
 		require.NoError(t, err)
@@ -102,7 +103,8 @@ func TestAgentCloseAbortsBlockedUDPMuxWrite(t *testing.T) {
 		require.NoError(t, err)
 
 		udpConn := newDeadlineBlockingPacketConn()
-		udpMux := NewUDPMuxDefault(UDPMuxParams{UDPConn: udpConn})
+		udpMux, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: udpConn})
+		require.NoError(t, err)
 		defer func() {
 			_ = udpMux.Close()
 		}()
@@ -154,7 +156,8 @@ func TestAgentCloseAbortsBlockedUDPMuxWrite(t *testing.T) {
 func TestAgentCloseAbortsBlockedUDPMuxSrflxGatherWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		udpConn := newDeadlineBlockingPacketConn()
-		udpMux := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{UDPConn: udpConn})
+		udpMux, err := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{UDPConn: udpConn})
+		require.NoError(t, err)
 		defer func() {
 			_ = udpMux.Close()
 		}()
@@ -188,7 +191,8 @@ func TestAgentCloseAbortsBlockedUDPMuxSrflxGatherWrite(t *testing.T) {
 func TestAgentCloseDoesNotAbortOtherAgentUDPMuxSrflxGatherWrite(t *testing.T) { //nolint:cyclop
 	synctest.Test(t, func(t *testing.T) {
 		udpConn := newDeadlineBlockingPacketConn()
-		udpMux := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{UDPConn: udpConn})
+		udpMux, err := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{UDPConn: udpConn})
+		require.NoError(t, err)
 		defer func() {
 			_ = udpMux.Close()
 		}()
@@ -262,7 +266,8 @@ func TestAgentCloseDoesNotAbortOtherAgentUDPMuxSrflxGatherWrite(t *testing.T) { 
 func TestAgentCloseClearsSharedUDPMuxAbortDeadlineForOtherAgent(t *testing.T) { //nolint:cyclop
 	synctest.Test(t, func(t *testing.T) {
 		udpConn := newBlockingDeadlinePacketConn()
-		udpMux := NewUDPMuxDefault(UDPMuxParams{UDPConn: udpConn})
+		udpMux, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: udpConn})
+		require.NoError(t, err)
 		defer func() {
 			_ = udpMux.Close()
 		}()
@@ -270,7 +275,8 @@ func TestAgentCloseClearsSharedUDPMuxAbortDeadlineForOtherAgent(t *testing.T) { 
 		newMuxAgent := func(t *testing.T) *Agent {
 			t.Helper()
 			agentGatherOptions := []GatherOption{WithNetworkTypes([]NetworkType{NetworkTypeUDP4}), WithCandidateTypes([]CandidateType{CandidateTypeHost})}
-			agent, err := NewAgent(WithMulticastDNSMode(MulticastDNSModeDisabled), WithUDPMux(udpMux), WithIncludeLoopback())
+			var agent *Agent
+			agent, err = NewAgent(WithMulticastDNSMode(MulticastDNSModeDisabled), WithUDPMux(udpMux), WithIncludeLoopback())
 			require.NoError(t, err)
 
 			gatherAndCollectCandidates(t, agent, agentGatherOptions...)
@@ -291,7 +297,8 @@ func TestAgentCloseClearsSharedUDPMuxAbortDeadlineForOtherAgent(t *testing.T) { 
 		onlyLocalCandidate := func(t *testing.T, agent *Agent) Candidate {
 			t.Helper()
 
-			candidates, err := agent.GetLocalCandidates()
+			var candidates []Candidate
+			candidates, err = agent.GetLocalCandidates()
 			require.NoError(t, err)
 			require.Len(t, candidates, 1)
 

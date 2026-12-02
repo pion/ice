@@ -30,10 +30,18 @@ func TestUniversalUDPMux_QueuedSTUNDuringInitialization(t *testing.T) {
 		if useAddrPort {
 			packetConn = &queuedSTUNAddrPortConn{conn}
 		}
-		mux := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{UDPConn: packetConn})
+		mux, err := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{UDPConn: packetConn})
+		require.NoError(t, err)
 		<-conn.drained
 		require.NoError(t, mux.Close())
 	}
+}
+
+func TestUniversalUDPMux_NilUDPConn(t *testing.T) {
+	udpMux, err := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{UDPConn: nil})
+
+	require.Nil(t, udpMux)
+	require.ErrorIs(t, err, errNilUniversalUDPMuxParamsUDPConn)
 }
 
 type queuedSTUNPacketConn struct {
@@ -74,7 +82,8 @@ func TestUniversalUDPMux(t *testing.T) {
 	conn, err := net.ListenUDP(udp, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 
-	udpMux := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{Logger: nil, UDPConn: conn})
+	udpMux, err := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{Logger: nil, UDPConn: conn})
+	require.NoError(t, err)
 
 	defer func() {
 		_ = udpMux.Close()
@@ -158,7 +167,8 @@ func TestUniversalUDPMux_GetConnForURL_UniquePerURL(t *testing.T) {
 	conn, err := net.ListenUDP(udp, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 
-	udpMux := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{Logger: nil, UDPConn: conn})
+	udpMux, err := NewUniversalUDPMuxDefault(UniversalUDPMuxParams{Logger: nil, UDPConn: conn})
+	require.NoError(t, err)
 	defer func() {
 		_ = udpMux.Close()
 		_ = conn.Close()

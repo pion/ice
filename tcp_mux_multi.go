@@ -4,6 +4,7 @@
 package ice
 
 import (
+	"fmt"
 	"net"
 )
 
@@ -24,10 +25,23 @@ type MultiTCPMuxDefault struct {
 
 // NewMultiTCPMuxDefault creates an instance of MultiTCPMuxDefault that
 // uses the provided TCPMux instances.
-func NewMultiTCPMuxDefault(muxes ...TCPMux) *MultiTCPMuxDefault {
-	return &MultiTCPMuxDefault{
-		muxes: muxes,
+func NewMultiTCPMuxDefault(muxes ...TCPMux) (*MultiTCPMuxDefault, error) {
+	if len(muxes) == 0 {
+		return nil, errNoTCPMux
 	}
+
+	for i, mux := range muxes {
+		if mux == nil {
+			return nil, fmt.Errorf("%w: index %d", errNilTCPMux, i)
+		}
+	}
+
+	owned := make([]TCPMux, len(muxes))
+	copy(owned, muxes)
+
+	return &MultiTCPMuxDefault{
+		muxes: owned,
+	}, nil
 }
 
 // GetConnByUfrag returns a PacketConn given the connection's ufrag, network and local address
@@ -37,10 +51,6 @@ func NewMultiTCPMuxDefault(muxes ...TCPMux) *MultiTCPMuxDefault {
 func (m *MultiTCPMuxDefault) GetConnByUfrag(ufrag string, isIPv6 bool, local net.IP) (net.PacketConn, error) {
 	// NOTE: We always use the first element here in order to maintain the
 	// behavior of using an existing connection if one exists.
-	if len(m.muxes) == 0 {
-		return nil, errNoTCPMuxAvailable
-	}
-
 	return m.muxes[0].GetConnByUfrag(ufrag, isIPv6, local)
 }
 
@@ -54,10 +64,6 @@ func (m *MultiTCPMuxDefault) RemoveConnByUfrag(ufrag string) {
 
 // GetAllConns returns a PacketConn for each underlying TCPMux.
 func (m *MultiTCPMuxDefault) GetAllConns(ufrag string, isIPv6 bool, local net.IP) ([]net.PacketConn, error) {
-	if len(m.muxes) == 0 {
-		// Make sure that we either return at least one connection or an error.
-		return nil, errNoTCPMuxAvailable
-	}
 	var conns []net.PacketConn
 	for _, mux := range m.muxes {
 		conn, err := mux.GetConnByUfrag(ufrag, isIPv6, local)

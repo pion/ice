@@ -39,16 +39,21 @@ func TestMultiUDPMux(t *testing.T) {
 	}
 
 	muxes := []UDPMux{}
-	muxV41 := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn1})
+	muxV41, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn1})
+	require.NoError(t, err)
 	muxes = append(muxes, muxV41)
-	muxV42 := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn2})
+	muxV42, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn2})
+	require.NoError(t, err)
 	muxes = append(muxes, muxV42)
 	if conn3 != nil {
-		muxV6 := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn3})
+		var muxV6 *UDPMuxDefault
+		muxV6, err = NewUDPMuxDefault(UDPMuxParams{UDPConn: conn3})
+		require.NoError(t, err)
 		muxes = append(muxes, muxV6)
 	}
 
-	udpMuxMulti := NewMultiUDPMuxDefault(muxes...)
+	udpMuxMulti, err := NewMultiUDPMuxDefault(muxes...)
+	require.NoError(t, err)
 	defer func() {
 		_ = udpMuxMulti.Close()
 		_ = conn1.Close()
@@ -77,6 +82,22 @@ func TestMultiUDPMux(t *testing.T) {
 	// Can't create more connections
 	_, err = udpMuxMulti.GetConn("failufrag", conn1.LocalAddr())
 	require.Error(t, err)
+}
+
+func TestMultiUDPMux_NoMuxes(t *testing.T) {
+	multi, err := NewMultiUDPMuxDefault()
+
+	require.Nil(t, multi)
+	require.ErrorIs(t, err, errNoUDPMux)
+}
+
+func TestMultiUDPMux_GetConnByUfrag_NoMuxes(t *testing.T) {
+	muxNilInstances := []UDPMux{nil}
+
+	multi, err := NewMultiUDPMuxDefault(muxNilInstances...)
+
+	require.Nil(t, multi)
+	require.ErrorIs(t, err, errNilUDPMux)
 }
 
 func testMultiUDPMuxConnections(
@@ -148,9 +169,12 @@ func TestMultiUDPMux_GetConn_NoUDPMuxAvailable(t *testing.T) {
 		_ = conn2.Close()
 	}()
 
-	mux1 := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn1})
-	mux2 := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn2})
-	multi := NewMultiUDPMuxDefault(mux1, mux2)
+	mux1, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn1})
+	require.NoError(t, err)
+	mux2, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn2})
+	require.NoError(t, err)
+	multi, err := NewMultiUDPMuxDefault(mux1, mux2)
+	require.NoError(t, err)
 	defer func() {
 		_ = multi.Close()
 	}()
@@ -208,12 +232,15 @@ func TestMultiUDPMux_Close_PropagatesError(t *testing.T) {
 	udp2, err := net.ListenUDP(udp, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 
-	mux1 := NewUDPMuxDefault(UDPMuxParams{UDPConn: udp1})
-	mux2real := NewUDPMuxDefault(UDPMuxParams{UDPConn: udp2})
+	mux1, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: udp1})
+	require.NoError(t, err)
+	mux2real, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: udp2})
+	require.NoError(t, err)
 
 	mux2 := &closeErrUDPMux{UDPMux: mux2real, ret: errCloseBoom}
 
-	multi := NewMultiUDPMuxDefault(mux1, mux2)
+	multi, err := NewMultiUDPMuxDefault(mux1, mux2)
+	require.NoError(t, err)
 	got := multi.Close()
 
 	require.ErrorIs(t, got, errCloseBoom)
@@ -225,13 +252,16 @@ func TestMultiUDPMux_Close_LastErrorWins(t *testing.T) {
 	udpB, err := net.ListenUDP(udp, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 
-	muxAReal := NewUDPMuxDefault(UDPMuxParams{UDPConn: udpA})
-	muxBReal := NewUDPMuxDefault(UDPMuxParams{UDPConn: udpB})
+	muxAReal, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: udpA})
+	require.NoError(t, err)
+	muxBReal, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: udpB})
+	require.NoError(t, err)
 
 	muxA := &closeErrUDPMux{UDPMux: muxAReal, ret: errCloseFirst}
 	muxB := &closeErrUDPMux{UDPMux: muxBReal, ret: errCloseSecond}
 
-	multi := NewMultiUDPMuxDefault(muxA, muxB)
+	multi, err := NewMultiUDPMuxDefault(muxA, muxB)
+	require.NoError(t, err)
 	got := multi.Close()
 
 	require.ErrorIs(t, got, errCloseSecond)

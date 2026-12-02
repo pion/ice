@@ -22,18 +22,29 @@ type MultiUDPMuxDefault struct {
 
 // NewMultiUDPMuxDefault creates an instance of MultiUDPMuxDefault that
 // uses the provided UDPMux instances.
-func NewMultiUDPMuxDefault(muxes ...UDPMux) *MultiUDPMuxDefault {
+func NewMultiUDPMuxDefault(muxes ...UDPMux) (*MultiUDPMuxDefault, error) {
+	if len(muxes) == 0 {
+		return nil, errNoUDPMux
+	}
+
 	addrToMux := make(map[string]UDPMux)
-	for _, mux := range muxes {
+	for i, mux := range muxes {
+		if mux == nil {
+			return nil, fmt.Errorf("%w: index %d", errNilUDPMux, i)
+		}
+
 		for _, addr := range mux.GetListenAddresses() {
 			addrToMux[addr.String()] = mux
 		}
 	}
 
+	owned := make([]UDPMux, len(muxes))
+	copy(owned, muxes)
+
 	return &MultiUDPMuxDefault{
-		muxes:          muxes,
+		muxes:          owned,
 		localAddrToMux: addrToMux,
-	}
+	}, nil
 }
 
 // GetConn returns a PacketConn given the connection's ufrag and network
@@ -130,15 +141,19 @@ func NewMultiUDPMuxFromPort(port int, opts ...UDPMuxFromPortOption) (*MultiUDPMu
 
 	muxes := make([]UDPMux, 0, len(conns))
 	for _, conn := range conns {
-		mux := NewUDPMuxDefault(UDPMuxParams{
+		mux, err := NewUDPMuxDefault(UDPMuxParams{
 			Logger:  params.logger,
 			UDPConn: conn,
 			Net:     params.net,
 		})
+		if err != nil {
+			return nil, err
+		}
+
 		muxes = append(muxes, mux)
 	}
 
-	return NewMultiUDPMuxDefault(muxes...), nil
+	return NewMultiUDPMuxDefault(muxes...)
 }
 
 // UDPMuxFromPortOption provide options for NewMultiUDPMuxFromPort.

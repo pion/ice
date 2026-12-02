@@ -3641,7 +3641,10 @@ func newMuxForAddr(t *testing.T, addr *net.UDPAddr, loggerFactory logging.Logger
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pc.Close() })
 
-	return NewUDPMuxDefault(UDPMuxParams{Logger: loggerFactory.NewLogger("ice"), UDPConn: pc})
+	mux, err := NewUDPMuxDefault(UDPMuxParams{Logger: loggerFactory.NewLogger("ice"), UDPConn: pc})
+	require.NoError(t, err)
+
+	return mux
 }
 
 // TestMuxAgent is an end to end test over UDP mux, ensuring two agents could connect over mux.
@@ -4238,7 +4241,8 @@ func TestAddressRewriteSystem(t *testing.T) { //nolint:cyclop,maintidx
 	t.Run("host gathering through UDP mux", func(t *testing.T) {
 		packetConn, listenErr := virtualNet.net0.ListenPacket("udp4", net.JoinHostPort(vnetLocalIPA, "0"))
 		require.NoError(t, listenErr)
-		mux := NewUDPMuxDefault(UDPMuxParams{UDPConn: packetConn, Net: virtualNet.net0})
+		mux, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: packetConn, Net: virtualNet.net0})
+		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, mux.Close()) })
 
 		tests := rewriteCases(CandidateTypeHost, vnetLocalIPA, "203.0.113.23", "203.0.113.24", "2001:db8::23")
