@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -416,4 +417,40 @@ func TestNewMultiUDPMuxFromPort_CleanupClosesAll(t *testing.T) {
 	rebind, err := stdNet.ListenUDP("udp", &net.UDPAddr{IP: first.AsSlice(), Port: picked, Zone: first.Zone()})
 	require.NoError(t, err, "expected first address/port to be free after cleanup")
 	_ = rebind.Close()
+}
+
+type unavailableAddrNet struct {
+	transport.Net
+	availableIP string
+}
+
+func (n unavailableAddrNet) ListenUDP(network string, addr *net.UDPAddr) (transport.UDPConn, error) {
+	if addr.IP.String() != n.availableIP {
+		return nil, &net.OpError{Op: "listen", Net: network, Addr: addr, Err: syscall.EADDRNOTAVAIL}
+	}
+
+	return n.Net.ListenUDP(network, addr)
+}
+
+func TestNewMultiUDPMuxFromPort_UnavailableAddress(t *testing.T) {
+	muxNet, peerNet, stop := newUDPMuxTestVNet(t, udpMuxTestIP1, udpMuxTestIP2)
+	defer stop()
+
+	for _, available := range []string{udpMuxTestIP1, udpMuxTestIP2, ""} {
+		mux, err := NewMultiUDPMuxFromPort(7778,
+			UDPMuxFromPortWithNet(unavailableAddrNet{Net: muxNet, availableIP: available}),
+			UDPMuxFromPortWithNetworks(NetworkTypeUDP4))
+		require.ErrorIs(t, err, syscall.EADDRNOTAVAIL)
+		if available == "" {
+			require.Nil(t, mux)
+
+			continue
+		}
+
+		require.NotNil(t, mux)
+		require.Len(t, mux.GetListenAddresses(), 1)
+		require.Equal(t, net.JoinHostPort(available, "7778"), mux.GetListenAddresses()[0].String())
+		testMultiUDPMuxConnections(t, mux, peerNet, net.ParseIP(udpMuxTestPeerIP), "ufrag", udp4)
+		require.NoError(t, mux.Close())
+	}
 }
