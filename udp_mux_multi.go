@@ -4,9 +4,11 @@
 package ice
 
 import (
+	"errors"
 	"fmt"
 	"net"
 
+	"github.com/pion/ice/v5/internal/netutil"
 	"github.com/pion/logging"
 	"github.com/pion/transport/v5"
 	"github.com/pion/transport/v5/stdnet"
@@ -88,8 +90,10 @@ func (m *MultiUDPMuxDefault) GetListenAddresses() []net.Addr {
 	return addrs
 }
 
-// NewMultiUDPMuxFromPort creates an instance of MultiUDPMuxDefault that
-// listen all interfaces on the provided port.
+// NewMultiUDPMuxFromPort listens on the selected interface addresses on the provided port.
+// If some addresses are unavailable at bind time, it returns their errors alongside
+// a mux for the addresses it bound. The caller must close any non-nil mux, even
+// when an error is returned. Other bind failures close all sockets and return a nil mux.
 func NewMultiUDPMuxFromPort(port int, opts ...UDPMuxFromPortOption) (*MultiUDPMuxDefault, error) { //nolint:cyclop
 	params := multiUDPMuxFromPortParam{
 		networks: []NetworkType{NetworkTypeUDP4, NetworkTypeUDP6},
@@ -110,6 +114,7 @@ func NewMultiUDPMuxFromPort(port int, opts ...UDPMuxFromPortOption) (*MultiUDPMu
 		return nil, err
 	}
 
+	var bindErrors []error
 	conns := make([]net.PacketConn, 0, len(addrs))
 	for _, addr := range addrs {
 		conn, listenErr := params.net.ListenUDP("udp", &net.UDPAddr{
@@ -118,6 +123,10 @@ func NewMultiUDPMuxFromPort(port int, opts ...UDPMuxFromPortOption) (*MultiUDPMu
 			Zone: addr.addr.Zone(),
 		})
 		if listenErr != nil {
+			bindErrors = append(bindErrors, listenErr)
+			if netutil.IsAddrUnavailable(listenErr) {
+				continue
+			}
 			err = listenErr
 
 			break
@@ -131,29 +140,34 @@ func NewMultiUDPMuxFromPort(port int, opts ...UDPMuxFromPortOption) (*MultiUDPMu
 		conns = append(conns, conn)
 	}
 
-	if err != nil {
+	if err != nil || (len(conns) == 0 && len(bindErrors) > 0) {
 		for _, conn := range conns {
 			_ = conn.Close()
 		}
 
-		return nil, err
+		return nil, errors.Join(bindErrors...)
 	}
 
 	muxes := make([]UDPMux, 0, len(conns))
 	for _, conn := range conns {
-		mux, err := NewUDPMuxDefault(UDPMuxParams{
+		mux, muxErr := NewUDPMuxDefault(UDPMuxParams{
 			Logger:  params.logger,
 			UDPConn: conn,
 			Net:     params.net,
 		})
-		if err != nil {
-			return nil, err
+		if muxErr != nil {
+			return nil, muxErr
 		}
 
 		muxes = append(muxes, mux)
 	}
 
-	return NewMultiUDPMuxDefault(muxes...)
+	multi, err := NewMultiUDPMuxDefault(muxes...)
+	if err != nil {
+		return nil, err
+	}
+
+	return multi, errors.Join(bindErrors...)
 }
 
 // UDPMuxFromPortOption provide options for NewMultiUDPMuxFromPort.
