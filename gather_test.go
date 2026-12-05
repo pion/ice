@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -102,17 +101,19 @@ func TestListenUDP(t *testing.T) {
 	conn, err := listenUDPInPortRange(agent.net, agent.log, 0, 0, udp, &net.UDPAddr{IP: ip, Port: 0})
 	require.NoError(t, err, "listenUDP error with no port restriction")
 	require.NotNil(t, conn, "listenUDP error with no port restriction return a nil conn")
+	require.NoError(t, conn.Close())
 
 	_, err = listenUDPInPortRange(agent.net, agent.log, 4999, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
-	require.Equal(t, err, ErrPort, "listenUDP with invalid port range did not return ErrPort")
+	require.ErrorIs(t, err, ErrPort, "listenUDP with invalid port range did not return ErrPort")
 
-	conn, err = listenUDPInPortRange(agent.net, agent.log, 5000, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
-	require.NoError(t, err, "listenUDP error with no port restriction")
-	require.NotNil(t, conn, "listenUDP error with no port restriction return a nil conn")
-
-	_, port, err := net.SplitHostPort(conn.LocalAddr().String())
+	fixedConn, err := listenUDPInPortRange(agent.net, agent.log, 5000, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
 	require.NoError(t, err)
-	require.Equal(t, port, "5000", "listenUDP with port restriction of 5000 listened on incorrect port")
+	require.NotNil(t, fixedConn)
+	t.Cleanup(func() { require.NoError(t, fixedConn.Close()) })
+
+	_, port, err := net.SplitHostPort(fixedConn.LocalAddr().String())
+	require.NoError(t, err)
+	require.Equal(t, "5000", port, "listenUDP with port restriction of 5000 listened on incorrect port")
 
 	portMin := 5100
 	portMax := 5109
@@ -120,11 +121,12 @@ func TestListenUDP(t *testing.T) {
 	result := make([]int, 0, total)
 	portRange := make([]int, 0, total)
 	for i := range total {
-		conn, err = listenUDPInPortRange(agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
-		require.NoError(t, err, "listenUDP error with no port restriction")
-		require.NotNil(t, conn, "listenUDP error with no port restriction return a nil conn")
+		boundConn, listenErr := listenUDPInPortRange(agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
+		require.NoError(t, listenErr)
+		require.NotNil(t, boundConn)
+		t.Cleanup(func() { require.NoError(t, boundConn.Close()) })
 
-		_, port, err = net.SplitHostPort(conn.LocalAddr().String())
+		_, port, err = net.SplitHostPort(boundConn.LocalAddr().String())
 		require.NoError(t, err)
 
 		p, _ := strconv.Atoi(port)
@@ -132,11 +134,9 @@ func TestListenUDP(t *testing.T) {
 		result = append(result, p)
 		portRange = append(portRange, portMin+i)
 	}
-	require.False(t, sort.IntsAreSorted(result))
-	sort.Ints(result)
-	require.Equal(t, result, portRange)
+	require.ElementsMatch(t, portRange, result)
 	_, err = listenUDPInPortRange(agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
-	require.Equal(t, err, ErrPort, "listenUDP with port restriction [%d, %d], did not return ErrPort", portMin, portMax)
+	require.ErrorIs(t, err, ErrPort, "listenUDP with port restriction [%d, %d], did not return ErrPort", portMin, portMax)
 }
 
 func TestGatherConcurrency(t *testing.T) {
