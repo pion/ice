@@ -59,6 +59,27 @@ func (b *deadlineBlockingPacketConn) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
+func TestUDPMuxSharedCandidateConsentAfterRenomination(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rule := AddressRewriteRule{Local: udpMuxTestIP1, External: []string{udpMuxTestIP2}, Mode: AddressRewriteAppend}
+		agent, peer := gatherSharedUDPMuxAgents(t, rule, WithRenomination(DefaultNominationValueGenerator()))
+		connectGathered(t, peer, agent)
+		_, alias := renominateMuxAlias(t, agent)
+		time.Sleep(2 * defaultKeepaliveInterval)
+		synctest.Wait()
+		selected := agent.getSelectedPair()
+		require.NotNil(t, selected)
+		require.Equal(t, alias.ID(), selected.Local.ID())
+		require.Positive(t, selected.RequestsReceived())
+
+		// Expiry of the reader's consent must not revoke the peer's selected pair.
+		time.Sleep(consentFreshnessTimeout)
+		synctest.Wait()
+		require.Same(t, selected, agent.getSelectedPair())
+		require.NotNil(t, peer.getSelectedPair())
+	})
+}
+
 func TestUDPMuxWriteWatchdogIdleClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pc := newDeadlineBlockingPacketConn()

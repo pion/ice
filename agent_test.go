@@ -128,9 +128,14 @@ func (b *blockingWritePacketConn) SetWriteDeadline(time.Time) error {
 }
 
 type blockingMuxedPacketConn struct {
+	muxReaders
 	*blockingWritePacketConn
 	refs       atomic.Int32
 	closeCount atomic.Int32
+}
+
+func (b *blockingMuxedPacketConn) SetWriteDeadline(time.Time) error {
+	return b.blockingWritePacketConn.Close()
 }
 
 func newBlockingMuxedPacketConn() *blockingMuxedPacketConn {
@@ -212,6 +217,9 @@ func TestAgentCloseAbortsBlockedSharedCandidateWrite(t *testing.T) {
 	require.NoError(t, err)
 
 	muxedConn := newBlockingMuxedPacketConn()
+	// A separate mux reference keeps the transport open until after agent shutdown.
+	held := newSharedPacketConn(muxedConn, &muxedConn.refs)
+	defer func() { _ = held.Close() }()
 	localA, err := NewCandidateHost(&CandidateHostConfig{Network: NetworkTypeUDP4.String(), Address: "192.0.2.1", Port: 1, Component: ComponentRTP})
 	require.NoError(t, err)
 	localA.start(agent, newSharedPacketConn(muxedConn, &muxedConn.refs), agent.startedCh)
@@ -258,6 +266,8 @@ func TestAgentCloseAbortsBlockedSharedCandidateWrite(t *testing.T) {
 	}
 
 	require.NoError(t, <-runErr)
+	require.Equal(t, int32(1), muxedConn.refs.Load())
+	require.NoError(t, held.Close())
 	require.Equal(t, int32(0), muxedConn.refs.Load())
 	require.Equal(t, int32(1), muxedConn.closeCount.Load())
 }

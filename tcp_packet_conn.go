@@ -80,6 +80,7 @@ func (bc *bufferedConn) Close() error {
 }
 
 type tcpPacketConn struct {
+	muxReaders
 	params *tcpPacketParams
 
 	// conns is a map of net.Conns indexed by remote net.Addr.String()
