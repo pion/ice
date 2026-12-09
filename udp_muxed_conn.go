@@ -42,6 +42,8 @@ type udpMuxedConn struct {
 	// refs counts outstanding sharedPacketConn wrappers handed out by the mux.
 	refs atomic.Int32
 
+	readers []*candidateBase
+
 	activeWrites atomic.Int32
 }
 
@@ -50,6 +52,35 @@ func newUDPMuxedConn(params *udpMuxedConnParams) *udpMuxedConn {
 		params:     params,
 		notify:     make(chan struct{}, 1),
 		closedChan: make(chan struct{}),
+	}
+}
+
+func (c *udpMuxedConn) addReader(candidate *candidateBase) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.readers = append(c.readers, candidate)
+
+	return len(c.readers) == 1
+}
+
+func (c *udpMuxedConn) advanceReader() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.readers = slices.Delete(c.readers, 0, 1)
+	if len(c.readers) > 0 {
+		go c.readers[0].recvLoop()
+	}
+}
+
+func (c *udpMuxedConn) removeWaitingReader(candidate *candidateBase) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if i := slices.Index(c.readers, candidate); i > 0 {
+		c.readers = slices.Delete(c.readers, i, i+1)
+		close(candidate.closedCh)
 	}
 }
 

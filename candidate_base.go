@@ -278,20 +278,37 @@ func (c *candidateBase) TCPType() TCPType {
 }
 
 // start runs the candidate using the provided connection.
-func (c *candidateBase) start(a *Agent, conn net.PacketConn, initializedCh <-chan struct{}) {
+func (c *candidateBase) start(agent *Agent, conn net.PacketConn) {
 	if c.conn != nil {
 		c.agent().log.Warn("Can't start already started candidateBase")
 
 		return
 	}
-	c.currAgent = a
+	c.currAgent = agent
 	c.conn = conn
 	c.addrPortConn = asAddrPortReaderWriter(conn)
 	c.closeCh = make(chan struct{})
 	c.closedCh = make(chan struct{})
-	a.registerStartedCandidate(c)
+	mux := c.udpMuxConn()
+	startReader := mux == nil || mux.addReader(c)
+	agent.registerStartedCandidate(c)
+	if startReader {
+		go c.recvLoop()
+	}
+}
 
-	go c.recvLoop(initializedCh)
+func (c *candidateBase) udpMuxConn() *udpMuxedConn {
+	conn := c.conn
+	if addrPort, ok := conn.(*sharedAddrPortConn); ok {
+		conn = addrPort.sharedPacketConn
+	}
+	if shared, ok := conn.(*sharedPacketConn); ok {
+		mux, _ := shared.underlying.(*udpMuxedConn)
+
+		return mux
+	}
+
+	return nil
 }
 
 var bufferPool = sync.Pool{ // nolint:gochecknoglobals
@@ -302,17 +319,21 @@ var bufferPool = sync.Pool{ // nolint:gochecknoglobals
 	},
 }
 
-func (c *candidateBase) recvLoop(initializedCh <-chan struct{}) {
-	agent := c.agent()
-
+func (c *candidateBase) recvLoop() {
 	defer close(c.closedCh)
-
-	select {
-	case <-initializedCh:
-	case <-c.closeCh:
-		return
+	if mux := c.udpMuxConn(); mux != nil {
+		defer mux.advanceReader()
 	}
 
+	select {
+	case <-c.agent().startedCh:
+		c.readPackets()
+	case <-c.closeCh:
+	}
+}
+
+func (c *candidateBase) readPackets() {
+	agent := c.agent()
 	bufPtr, ok := bufferPool.Get().(*[]byte)
 	if !ok {
 		return
@@ -479,6 +500,9 @@ func (c *candidateBase) abortIO() error {
 	c.closeOnce.Do(func() {
 		// Unblock recvLoop.
 		close(c.closeCh)
+		if mux := c.udpMuxConn(); mux != nil {
+			mux.removeWaitingReader(c)
+		}
 
 		if err := c.conn.SetDeadline(time.Now()); err != nil {
 			c.closeErr = err
