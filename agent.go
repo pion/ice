@@ -1773,6 +1773,18 @@ func (a *Agent) handleRoleConflict(msg *stun.Message, local, remote Candidate, r
 	}
 }
 
+// sendBadRequest rejects a request that lacks USERNAME or MESSAGE-INTEGRITY, as RFC 8489 section 9.1.3
+// requires. Some DDoS filters send such a request and only let peers that reject it through.
+func (a *Agent) sendBadRequest(msg *stun.Message, local, remote Candidate) {
+	out, err := stun.Build(msg, stun.BindingError, stun.CodeBadRequest, stun.Fingerprint)
+	if err != nil {
+		a.log.Warnf("Failed to build Bad Request from: %s to: %s error: %s", local, remote, err)
+
+		return
+	}
+	a.sendSTUN(out, local, remote)
+}
+
 // handleInbound processes STUN traffic from a remote candidate.
 func (a *Agent) handleInbound(msg *stun.Message, local Candidate, remote netip.AddrPort) { //nolint:cyclop
 	if msg == nil || local == nil {
@@ -1858,6 +1870,15 @@ func (a *Agent) handleInboundRequest(
 		local,
 		msg.Contains(stun.AttrUseCandidate),
 	)
+
+	if !msg.Contains(stun.AttrUsername) || !msg.Contains(stun.AttrMessageIntegrity) {
+		a.log.Debugf("Reject request without username or integrity from (%s)", remote)
+		if remoteCandidate != nil && stun.Fingerprint.Check(msg) == nil {
+			a.sendBadRequest(msg, local, remoteCandidate)
+		}
+
+		return nil, false
+	}
 
 	if err := stunx.AssertUsername(msg, a.localUfrag+":"+a.remoteUfrag); err != nil {
 		a.log.Warnf("Discard request with wrong username from (%s), %v", remote, err)
