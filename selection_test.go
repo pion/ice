@@ -395,7 +395,7 @@ func TestResponseSymmetric(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			candidate := local(tt.localNT)
-			req := &bindingRequest{source: candidate.addrPort(), destination: tt.dest, networkType: tt.reqNetwork}
+			req := &bindingRequest{source: candidate, destination: tt.dest, networkType: tt.reqNetwork}
 			require.Equal(t, tt.want, responseSymmetric(req, candidate, tt.remoteAddr))
 		})
 	}

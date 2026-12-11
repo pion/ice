@@ -162,7 +162,7 @@ func TestAgentCloseAbortsBlockedCandidateWrite(t *testing.T) {
 	conn := newBlockingWritePacketConn()
 	local, err := NewCandidateHost(&CandidateHostConfig{Network: NetworkTypeUDP4.String(), Address: "192.0.2.1", Port: 1, Component: ComponentRTP})
 	require.NoError(t, err)
-	local.start(agent, conn, agent.startedCh)
+	local.start(agent, conn)
 
 	remote, err := NewCandidateHost(&CandidateHostConfig{Network: NetworkTypeUDP4.String(), Address: "192.0.2.2", Port: 2, Component: ComponentRTP})
 	require.NoError(t, err)
@@ -214,11 +214,11 @@ func TestAgentCloseAbortsBlockedSharedCandidateWrite(t *testing.T) {
 	muxedConn := newBlockingMuxedPacketConn()
 	localA, err := NewCandidateHost(&CandidateHostConfig{Network: NetworkTypeUDP4.String(), Address: "192.0.2.1", Port: 1, Component: ComponentRTP})
 	require.NoError(t, err)
-	localA.start(agent, newSharedPacketConn(muxedConn, &muxedConn.refs), agent.startedCh)
+	localA.start(agent, newSharedPacketConn(muxedConn, &muxedConn.refs))
 
 	localB, err := NewCandidateHost(&CandidateHostConfig{Network: NetworkTypeUDP4.String(), Address: "192.0.2.1", Port: 2, Component: ComponentRTP})
 	require.NoError(t, err)
-	localB.start(agent, newSharedPacketConn(muxedConn, &muxedConn.refs), agent.startedCh)
+	localB.start(agent, newSharedPacketConn(muxedConn, &muxedConn.refs))
 
 	remote, err := NewCandidateHost(&CandidateHostConfig{Network: NetworkTypeUDP4.String(), Address: "192.0.2.2", Port: 3, Component: ComponentRTP})
 	require.NoError(t, err)
@@ -682,12 +682,11 @@ func TestHandlePeerReflexive(t *testing.T) { //nolint:cyclop,maintidx
 			agent.selector = &controllingSelector{agent: agent, log: agent.log}
 			tID := [stun.TransactionIDSize]byte{}
 			copy(tID[:], "ABC")
-			agent.pendingBindingRequests = []bindingRequest{{timestamp: time.Now(), transactionID: tID, destination: netip.AddrPort{}}}
-
 			hostConfig := CandidateHostConfig{Network: "udp", Address: "192.168.0.2", Port: 777, Component: 1}
 			local, err := NewCandidateHost(&hostConfig)
 			local.conn = &fakenet.MockPacketConn{}
 			require.NoError(t, err)
+			agent.pendingBindingRequests = []bindingRequest{{timestamp: time.Now(), transactionID: tID, source: local}}
 
 			remote := netip.MustParseAddrPort("172.17.0.3:999")
 			msg, err := stun.Build(stun.BindingSuccess, stun.NewTransactionIDSetter(tID), stun.NewShortTermIntegrity(agent.remotePwd), stun.Fingerprint)
@@ -1214,7 +1213,7 @@ func TestHandleInboundAdditionalCases(t *testing.T) {
 			agent.selector.Start()
 			agent.localCandidates[local.NetworkType()] = append(agent.localCandidates[local.NetworkType()], local)
 			agent.addRemoteCandidate(remoteCandidate) //nolint:contextcheck
-			agent.pendingBindingRequests = []bindingRequest{{timestamp: time.Now(), transactionID: transactionID, source: local.addrPort(), destination: remoteAddr, networkType: remoteCandidate.NetworkType()}}
+			agent.pendingBindingRequests = []bindingRequest{{timestamp: time.Now(), transactionID: transactionID, source: local, destination: remoteAddr, networkType: remoteCandidate.NetworkType()}}
 			agent.remotePwd = remotePwd
 		}))
 

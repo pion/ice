@@ -91,6 +91,7 @@ type Candidate interface {
 
 	addr() net.Addr
 	addrPort() netip.AddrPort
+	udpMuxConn() *udpMuxedConn
 	canWriteTo(Candidate) bool
 	filterForLocationTracking() bool
 	agent() *Agent
@@ -99,7 +100,7 @@ type Candidate interface {
 	close() error
 	copy() (Candidate, error)
 	seen(outbound bool)
-	start(a *Agent, conn net.PacketConn, initializedCh <-chan struct{})
+	start(a *Agent, conn net.PacketConn)
 	writeTo(raw []byte, dst Candidate) (int, error)
 	setPriority(uint32)
 	hasPriorityOverride() bool

@@ -35,7 +35,7 @@ type bindingRequest struct {
 	timestamp       time.Time
 	transactionID   [stun.TransactionIDSize]byte
 	destination     netip.AddrPort
-	source          netip.AddrPort
+	source          Candidate
 	networkType     NetworkType // Transport the request was sent over; destination alone omits it.
 	isControlling   bool        // Role advertised in this request.
 	isUseCandidate  bool
@@ -1367,7 +1367,7 @@ func (a *Agent) addCandidateOnLoop(
 	}
 
 	a.setCandidateExtensions(cand, generation)
-	cand.start(a, candidateConn, a.startedCh)
+	cand.start(a, candidateConn)
 	a.setUniqueCandidatePriority(cand)
 	a.localCandidates[cand.NetworkType()] = append(set, cand)
 
@@ -1649,7 +1649,7 @@ func (a *Agent) sendBindingRequest(msg *stun.Message, local, remote Candidate) {
 		timestamp:       time.Now(),
 		transactionID:   msg.TransactionID,
 		destination:     remote.addrPort(),
-		source:          local.addrPort(),
+		source:          local,
 		networkType:     remote.NetworkType(),
 		isControlling:   msg.Contains(stun.AttrICEControlling),
 		isUseCandidate:  msg.Contains(stun.AttrUseCandidate),
@@ -1730,7 +1730,7 @@ func (a *Agent) handleInboundBindingResponse(
 			validBindingRequest := a.pendingBindingRequests[i]
 			if !responseSymmetric(&validBindingRequest, local, remote) {
 				a.log.Debugf("Discard response: expected (%s -> %s), actual (%s -> %s)",
-					validBindingRequest.source, validBindingRequest.destination, local.addrPort(), remote)
+					validBindingRequest.source.addrPort(), validBindingRequest.destination, local.addrPort(), remote)
 
 				return false, nil, 0
 			}
@@ -1785,6 +1785,9 @@ func (a *Agent) handleInbound(msg *stun.Message, local Candidate, remote netip.A
 		return
 	}
 
+	if msg.Type.Class == stun.ClassSuccessResponse || msg.Type.Class == stun.ClassErrorResponse {
+		local = a.localForMuxResponse(local, msg.TransactionID)
+	}
 	remoteCandidate := a.findRemoteCandidate(local.NetworkType(), remote)
 
 	switch msg.Type.Class {
@@ -1815,6 +1818,23 @@ func canHandleInbound(msg *stun.Message) bool {
 			msg.Type.Class == stun.ClassRequest ||
 			msg.Type.Class == stun.ClassIndication ||
 			msg.Type.Class == stun.ClassErrorResponse)
+}
+
+// A shared UDP mux has one reader, but any of its candidates can send a check.
+// Attribute the response to its sender only if it arrived on the same muxed connection.
+func (a *Agent) localForMuxResponse(reader Candidate, id [stun.TransactionIDSize]byte) Candidate {
+	mux := reader.udpMuxConn()
+	if mux == nil {
+		return reader
+	}
+	for i := range a.pendingBindingRequests {
+		req := &a.pendingBindingRequests[i]
+		if req.transactionID == id && req.source.udpMuxConn() == mux {
+			return req.source
+		}
+	}
+
+	return reader
 }
 
 func (a *Agent) handleInboundResponse(
