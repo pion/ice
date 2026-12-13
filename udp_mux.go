@@ -321,8 +321,11 @@ func (m *UDPMuxDefault) writeTo(buf []byte, rAddr net.Addr) (n int, err error) {
 // this method when the underlying connection supports netip.AddrPort
 // reads and writes, otherwise an extra allocation occurs in the writeTo
 // fallback.
-func (m *UDPMuxDefault) writeToUDPAddrPort(buf []byte, rAddr netip.AddrPort) (n int, err error) {
+func (m *UDPMuxDefault) writeToUDPAddrPort(buf []byte, rAddr netip.AddrPort, class *uint8) (n int, err error) {
 	if m.addrPortConn == nil {
+		if class != nil {
+			return 0, errors.ErrUnsupported
+		}
 		// GetConn does not expose netip.AddrPort writes in this case.
 		// This fallback only exists for defensive purposes and is not
 		// expected to be called, so the extra allocation here is not
@@ -337,6 +340,15 @@ func (m *UDPMuxDefault) writeToUDPAddrPort(buf []byte, rAddr netip.AddrPort) (n 
 	defer func() {
 		err = m.finishWrite(err)
 	}()
+
+	if class != nil {
+		udp, ok := m.params.UDPConn.(*net.UDPConn)
+		if !ok {
+			return 0, errors.ErrUnsupported
+		}
+
+		return writeTrafficClass(udp, buf, rAddr, *class)
+	}
 
 	return m.addrPortConn.WriteToAddrPort(buf, rAddr)
 }

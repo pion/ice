@@ -44,8 +44,8 @@ func newECNPacketReader(conn net.PacketConn) (packetReader, error) {
 	return func(buf []byte, attrs packetio.Attributes) (int, netip.AddrPort, packetio.Attributes, error) {
 		n, oobn, flags, addr, readErr := udp.ReadMsgUDPAddrPort(buf, oob[:])
 		if readErr == nil && flags&unix.MSG_CTRUNC == 0 {
-			if ecn, present := parseECN(oob[:oobn]); present {
-				attrs.Set(ecnAttributeKey, ecn)
+			if class, present := parseTrafficClass(oob[:oobn]); present {
+				attrs.Set(trafficClassAttributeKey, class)
 			}
 		}
 
@@ -53,7 +53,7 @@ func newECNPacketReader(conn net.PacketConn) (packetReader, error) {
 	}, nil
 }
 
-func parseECN(oob []byte) (ECN, bool) {
+func parseTrafficClass(oob []byte) (uint8, bool) {
 	ipv4Type := int32(unix.IP_TOS)
 	if runtime.GOOS != "linux" {
 		ipv4Type = unix.IP_RECVTOS
@@ -67,11 +67,28 @@ func parseECN(oob []byte) (ECN, bool) {
 		oob = rest
 		switch {
 		case header.Level == unix.IPPROTO_IP && header.Type == ipv4Type && len(data) == 1:
-			return ECN(data[0] & 0x03), true
+			return data[0], true
 		case header.Level == unix.IPPROTO_IPV6 && header.Type == unix.IPV6_TCLASS && len(data) == 4:
-			return ECN(binary.NativeEndian.Uint32(data) & 0x03), true
+			return uint8(binary.NativeEndian.Uint32(data) & 0xff), true
 		}
 	}
 
 	return 0, false
+}
+
+// Use a control message so concurrent writes on a shared socket cannot inherit this class.
+func writeTrafficClass(conn *net.UDPConn, buf []byte, dst netip.AddrPort, class uint8) (int, error) {
+	header := unix.Cmsghdr{Level: unix.IPPROTO_IP, Type: unix.IP_TOS}
+	if dst.Addr().Unmap().Is6() {
+		header.Level, header.Type = unix.IPPROTO_IPV6, unix.IPV6_TCLASS
+	}
+	header.SetLen(unix.CmsgLen(4))
+	var control [unix.SizeofCmsghdr + 8]byte
+	if _, err := binary.Encode(control[:], binary.NativeEndian, header); err != nil {
+		return 0, err
+	}
+	binary.NativeEndian.PutUint32(control[unix.CmsgLen(0):], uint32(class))
+	n, _, err := conn.WriteMsgUDPAddrPort(buf, control[:unix.CmsgSpace(4)], dst)
+
+	return n, err
 }
