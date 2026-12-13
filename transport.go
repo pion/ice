@@ -173,7 +173,7 @@ func (c *Conn) Write(packet []byte) (int, error) {
 	return c.write(packet, nil)
 }
 
-// WriteWithTrafficClass sends a single datagram with the specified DSCP and ECN.
+// WriteWithTrafficClass sends a single UDP datagram with the specified DSCP and ECN on Linux.
 // It returns errors.ErrUnsupported on paths that cannot set per-packet markings.
 // It never changes the socket defaults or silently retries without the marking.
 func (c *Conn) WriteWithTrafficClass(packet []byte, dscp DSCP, ecn ECN) (int, error) {

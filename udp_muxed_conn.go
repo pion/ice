@@ -5,6 +5,7 @@ package ice
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -174,6 +175,9 @@ func (c *udpMuxedConn) writeToAddrPort(buf []byte, rAddr netip.AddrPort, class *
 	}
 	if !rAddr.IsValid() {
 		return 0, errInvalidIPAddress
+	}
+	if class != nil && c.params.Mux.trafficClassConn == nil {
+		return 0, errors.ErrUnsupported
 	}
 	c.registerAddress(canonicalAddrPort(rAddr))
 

@@ -1242,3 +1242,26 @@ func TestNewUDPMuxDefault_UnspecifiedAddr_AutoInitNet(t *testing.T) {
 		require.Equal(t, wantPort, ua.Port, "listen addresses should reuse the same UDP port")
 	}
 }
+
+func TestUDPMuxTrafficClassUnsupported(t *testing.T) {
+	udp, err := net.ListenUDP(udp4, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	// A wrapper can support AddrPort I/O without supporting ancillary data.
+	wrapped := struct {
+		net.PacketConn
+		AddrPortReaderWriter
+	}{udp, asAddrPortReaderWriter(udp)}
+	mux, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: wrapped})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, mux.Close()) }()
+
+	owner := mux.createMuxedConn("owner")
+	other := mux.createMuxedConn("other")
+	dst := netip.MustParseAddrPort("127.0.0.1:1234")
+	owner.registerAddress(dst)
+	class := uint8(34 << 2)
+	_, err = other.writeToAddrPort([]byte{1}, dst, &class)
+	require.ErrorIs(t, err, errors.ErrUnsupported)
+	require.Empty(t, other.getAddresses())
+	require.Equal(t, []netip.AddrPort{dst}, owner.getAddresses())
+}
