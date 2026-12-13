@@ -101,6 +101,7 @@ type Candidate interface {
 	seen(outbound bool)
 	start(a *Agent, conn net.PacketConn, initializedCh <-chan struct{})
 	writeTo(raw []byte, dst Candidate) (int, error)
+	writeToWithTrafficClass(raw []byte, dst Candidate, class uint8) (int, error)
 	setPriority(uint32)
 	hasPriorityOverride() bool
 	lowerLocalPreference() bool

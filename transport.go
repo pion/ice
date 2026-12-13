@@ -15,16 +15,26 @@ import (
 
 type packetAttributeKey uint8
 
-const ecnAttributeKey packetAttributeKey = iota
+const trafficClassAttributeKey packetAttributeKey = iota
+
+// DSCP is the six-bit Differentiated Services Code Point in an IP header.
+type DSCP uint8
+
+// DSCPFromAttributes returns the received packet's DSCP, if available.
+func DSCPFromAttributes(attrs packetio.Attributes) (DSCP, bool) {
+	class, ok := attrs.Get(trafficClassAttributeKey).(uint8)
+
+	return DSCP(class >> 2), ok
+}
 
 // ECN is the two-bit Explicit Congestion Notification codepoint in an IP header.
 type ECN uint8
 
 // ECNFromAttributes returns the received packet's ECN codepoint.
 func ECNFromAttributes(attrs packetio.Attributes) (ECN, bool) {
-	ecn, ok := attrs.Get(ecnAttributeKey).(ECN)
+	class, ok := attrs.Get(trafficClassAttributeKey).(uint8)
 
-	return ecn, ok
+	return ECN(class & 3), ok
 }
 
 // AwaitConnect waits until a pair is selected.
@@ -160,6 +170,23 @@ func (c *Conn) ReadWithAttributes(p []byte, attrs packetio.Attributes) (int, pac
 
 // Write implements the Conn Write method.
 func (c *Conn) Write(packet []byte) (int, error) {
+	return c.write(packet, nil)
+}
+
+// WriteWithTrafficClass sends a single UDP datagram with the specified DSCP and ECN on Linux.
+// It returns errors.ErrUnsupported on paths that cannot set per-packet markings.
+// It never changes the socket defaults or silently retries without the marking.
+func (c *Conn) WriteWithTrafficClass(packet []byte, dscp DSCP, ecn ECN) (int, error) {
+	if dscp > 63 || ecn > 3 {
+		return 0, ErrInvalidTrafficClass
+	}
+
+	class := uint8(dscp)<<2 | uint8(ecn)
+
+	return c.write(packet, &class)
+}
+
+func (c *Conn) write(packet []byte, class *uint8) (int, error) {
 	err := c.agent.loop.Err()
 	if err != nil {
 		return 0, err
@@ -174,8 +201,12 @@ func (c *Conn) Write(packet []byte) (int, error) {
 		return 0, err
 	}
 
-	// Write application data via the selected pair and update stats with actual bytes written.
-	n, err := pair.Write(packet)
+	var n int
+	if class == nil {
+		n, err = pair.Write(packet)
+	} else {
+		n, err = pair.Local.writeToWithTrafficClass(packet, pair.Remote, *class)
+	}
 	if n > 0 {
 		c.bytesSent.Add(uint64(n))
 		c.packetsSent.Add(1)

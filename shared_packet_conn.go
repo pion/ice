@@ -196,6 +196,18 @@ func (s *sharedAddrPortConn) ReadFromAddrPort(b []byte) (int, netip.AddrPort, er
 	return n, addr, mapContextError(err)
 }
 
+func (s *sharedAddrPortConn) writeWithTrafficClass(b []byte, addr netip.AddrPort, class uint8) (int, error) {
+	if s.ctx.Err() != nil {
+		return 0, io.ErrClosedPipe
+	}
+	conn, ok := s.underlyingAddrPort.(*udpMuxedConn)
+	if !ok {
+		return 0, errors.ErrUnsupported
+	}
+
+	return conn.writeToAddrPort(b, addr, &class)
+}
+
 func (s *sharedAddrPortConn) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
 	if s.ctx.Err() != nil {
 		return 0, io.ErrClosedPipe

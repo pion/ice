@@ -5,6 +5,7 @@ package ice
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -162,6 +163,10 @@ func (c *udpMuxedConn) WriteTo(buf []byte, rAddr net.Addr) (n int, err error) {
 }
 
 func (c *udpMuxedConn) WriteToAddrPort(buf []byte, rAddr netip.AddrPort) (n int, err error) {
+	return c.writeToAddrPort(buf, rAddr, nil)
+}
+
+func (c *udpMuxedConn) writeToAddrPort(buf []byte, rAddr netip.AddrPort, class *uint8) (int, error) {
 	c.activeWrites.Add(1)
 	defer c.activeWrites.Add(-1)
 
@@ -171,9 +176,12 @@ func (c *udpMuxedConn) WriteToAddrPort(buf []byte, rAddr netip.AddrPort) (n int,
 	if !rAddr.IsValid() {
 		return 0, errInvalidIPAddress
 	}
+	if class != nil && c.params.Mux.trafficClassConn == nil {
+		return 0, errors.ErrUnsupported
+	}
 	c.registerAddress(canonicalAddrPort(rAddr))
 
-	return c.params.Mux.writeToUDPAddrPort(buf, rAddr)
+	return c.params.Mux.writeToUDPAddrPort(buf, rAddr, class)
 }
 
 // registerAddress registers addr with the mux the first time this conn
