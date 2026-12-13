@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,14 +24,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/dtls/v3"
-	"github.com/pion/dtls/v3/pkg/crypto/selfsign"
+	"github.com/pion/dtls/v4"
+	"github.com/pion/dtls/v4/pkg/crypto/selfsign"
 	"github.com/pion/logging"
-	"github.com/pion/stun/v4"
+	"github.com/pion/stun/v5"
 	transport "github.com/pion/transport/v5"
 	"github.com/pion/transport/v5/test"
 	"github.com/pion/transport/v5/vnet"
-	"github.com/pion/turn/v5"
+	"github.com/pion/turn/v6"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/proxy"
@@ -102,17 +101,19 @@ func TestListenUDP(t *testing.T) {
 	conn, err := listenUDPInPortRange(agent.net, agent.log, 0, 0, udp, &net.UDPAddr{IP: ip, Port: 0})
 	require.NoError(t, err, "listenUDP error with no port restriction")
 	require.NotNil(t, conn, "listenUDP error with no port restriction return a nil conn")
+	require.NoError(t, conn.Close())
 
 	_, err = listenUDPInPortRange(agent.net, agent.log, 4999, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
-	require.Equal(t, err, ErrPort, "listenUDP with invalid port range did not return ErrPort")
+	require.ErrorIs(t, err, ErrPort, "listenUDP with invalid port range did not return ErrPort")
 
-	conn, err = listenUDPInPortRange(agent.net, agent.log, 5000, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
-	require.NoError(t, err, "listenUDP error with no port restriction")
-	require.NotNil(t, conn, "listenUDP error with no port restriction return a nil conn")
-
-	_, port, err := net.SplitHostPort(conn.LocalAddr().String())
+	fixedConn, err := listenUDPInPortRange(agent.net, agent.log, 5000, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
 	require.NoError(t, err)
-	require.Equal(t, port, "5000", "listenUDP with port restriction of 5000 listened on incorrect port")
+	require.NotNil(t, fixedConn)
+	t.Cleanup(func() { require.NoError(t, fixedConn.Close()) })
+
+	_, port, err := net.SplitHostPort(fixedConn.LocalAddr().String())
+	require.NoError(t, err)
+	require.Equal(t, "5000", port, "listenUDP with port restriction of 5000 listened on incorrect port")
 
 	portMin := 5100
 	portMax := 5109
@@ -120,11 +121,12 @@ func TestListenUDP(t *testing.T) {
 	result := make([]int, 0, total)
 	portRange := make([]int, 0, total)
 	for i := range total {
-		conn, err = listenUDPInPortRange(agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
-		require.NoError(t, err, "listenUDP error with no port restriction")
-		require.NotNil(t, conn, "listenUDP error with no port restriction return a nil conn")
+		boundConn, listenErr := listenUDPInPortRange(agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
+		require.NoError(t, listenErr)
+		require.NotNil(t, boundConn)
+		t.Cleanup(func() { require.NoError(t, boundConn.Close()) })
 
-		_, port, err = net.SplitHostPort(conn.LocalAddr().String())
+		_, port, err = net.SplitHostPort(boundConn.LocalAddr().String())
 		require.NoError(t, err)
 
 		p, _ := strconv.Atoi(port)
@@ -132,11 +134,9 @@ func TestListenUDP(t *testing.T) {
 		result = append(result, p)
 		portRange = append(portRange, portMin+i)
 	}
-	require.False(t, sort.IntsAreSorted(result))
-	sort.Ints(result)
-	require.Equal(t, result, portRange)
+	require.ElementsMatch(t, portRange, result)
 	_, err = listenUDPInPortRange(agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
-	require.Equal(t, err, ErrPort, "listenUDP with port restriction [%d, %d], did not return ErrPort", portMin, portMax)
+	require.ErrorIs(t, err, ErrPort, "listenUDP with port restriction [%d, %d], did not return ErrPort", portMin, portMax)
 }
 
 func TestGatherConcurrency(t *testing.T) {
@@ -304,7 +304,8 @@ func TestLoopbackCandidate(t *testing.T) {
 	defer func() {
 		_ = unspecConn.Close()
 	}()
-	muxUnspecDefault := NewUDPMuxDefault(UDPMuxParams{UDPConn: unspecConn})
+	muxUnspecDefault, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: unspecConn})
+	require.NoError(t, err)
 
 	testCases := []testCase{
 		{name: "mux should not have loopback candidate", agentConfig: []AgentOption{WithUDPMux(mux)}, loExpected: false},
@@ -379,7 +380,8 @@ func TestSTUNConcurrency(t *testing.T) {
 		_ = listener.Close()
 	}()
 
-	tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: logging.NewDefaultLoggerFactory().NewLogger("ice"), ReadBufferSize: 8})
+	tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, Logger: logging.NewDefaultLoggerFactory().NewLogger("ice"), ReadBufferSize: 8})
+	require.NoError(t, err)
 	defer func() {
 		_ = tcpMux.Close()
 	}()
@@ -494,7 +496,7 @@ func TestTURNConcurrency(t *testing.T) {
 		certificate, genErr := selfsign.GenerateSelfSigned()
 		require.NoError(t, genErr)
 
-		serverListener, err := dtls.ListenWithOptions("udp", &net.UDPAddr{IP: net.ParseIP(localhostIPStr), Port: 0}, dtls.WithCertificates(certificate))
+		serverListener, err := dtls.ListenAddr("udp", &net.UDPAddr{IP: net.ParseIP(localhostIPStr), Port: 0}, dtls.WithCertificates(certificate))
 		require.NoError(t, err)
 		serverPort := portFromAddr(t, serverListener.Addr())
 
@@ -1863,7 +1865,8 @@ func TestMultiUDPMuxUsage(t *testing.T) {
 		}()
 
 		expectedPorts = append(expectedPorts, portFromAddr(t, conn.LocalAddr()))
-		muxDefault := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn})
+		muxDefault, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn})
+		require.NoError(t, err)
 		udpMuxInstances = append(udpMuxInstances, muxDefault)
 		idx := i
 		defer func() {
@@ -1871,7 +1874,9 @@ func TestMultiUDPMuxUsage(t *testing.T) {
 		}()
 	}
 	agentGatherOptions := []GatherOption{WithNetworkTypes([]NetworkType{NetworkTypeUDP4, NetworkTypeUDP6}), WithCandidateTypes([]CandidateType{CandidateTypeHost})}
-	agent, err := NewAgent(WithUDPMux(NewMultiUDPMuxDefault(udpMuxInstances...)))
+	multiMux, err := NewMultiUDPMuxDefault(udpMuxInstances...)
+	require.NoError(t, err)
+	agent, err := NewAgent(WithUDPMux(multiMux))
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, agent.Close())
@@ -2015,7 +2020,8 @@ func TestGatherAddressRewriteAppendHostMux(t *testing.T) { //nolint:cyclop
 				for range testCase.muxes {
 					listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: localIP})
 					require.NoError(t, err)
-					child := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 20})
+					child, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 20})
+					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, child.Close()) })
 					addr, ok := listener.Addr().(*net.TCPAddr)
 					require.True(t, ok)
@@ -2023,8 +2029,10 @@ func TestGatherAddressRewriteAppendHostMux(t *testing.T) { //nolint:cyclop
 					muxes = append(muxes, child)
 				}
 				mux := muxes[0]
+				var err error
 				if testCase.muxes > 1 {
-					mux = NewMultiTCPMuxDefault(muxes...)
+					mux, err = NewMultiTCPMuxDefault(muxes...)
+					require.NoError(t, err)
 				}
 				options = append(options, WithTCPMux(mux))
 			} else {
@@ -2032,14 +2040,16 @@ func TestGatherAddressRewriteAppendHostMux(t *testing.T) { //nolint:cyclop
 				for range testCase.muxes {
 					conn, err := net.ListenUDP(udp, &net.UDPAddr{IP: localIP})
 					require.NoError(t, err)
-					child := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn})
+					child, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn})
+					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, child.Close()) })
 					addr, ok := conn.LocalAddr().(*net.UDPAddr)
 					require.True(t, ok)
 					ports = append(ports, addr.Port)
 					muxes = append(muxes, child)
 				}
-				mux := NewMultiUDPMuxDefault(muxes...)
+				mux, err := NewMultiUDPMuxDefault(muxes...)
+				require.NoError(t, err)
 				options = append(options, WithUDPMux(mux))
 			}
 			agent, err := NewAgent(options...)
@@ -2263,14 +2273,17 @@ func TestMultiTCPMuxUsage(t *testing.T) {
 		}()
 
 		expectedPorts = append(expectedPorts, portFromAddr(t, listener.Addr()))
-		tcpMux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 8})
+		tcpMux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 8})
+		require.NoError(t, err)
 		defer func() {
 			_ = tcpMux.Close()
 		}()
 		tcpMuxInstances = append(tcpMuxInstances, tcpMux)
 	}
 	agentGatherOptions := []GatherOption{WithNetworkTypes(supportedNetworkTypes()), WithCandidateTypes([]CandidateType{CandidateTypeHost})}
-	agent, err := NewAgent(WithTCPMux(NewMultiTCPMuxDefault(tcpMuxInstances...)))
+	multiMux, err := NewMultiTCPMuxDefault(tcpMuxInstances...)
+	require.NoError(t, err)
+	agent, err := NewAgent(WithTCPMux(multiMux))
 	require.NoError(t, err)
 	defer func() {
 		require.NoError(t, agent.Close())

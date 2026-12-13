@@ -320,10 +320,14 @@ func runScenario(ctx context.Context, sc scenario) error { //nolint:cyclop
 		if err != nil {
 			return fmt.Errorf("scenario %s: tcp listen: %w", sc.Key, err)
 		}
-		tcpMux = ice.NewTCPMuxDefault(ice.TCPMuxParams{
+		tcpMux, err = ice.NewTCPMuxDefault(ice.TCPMuxParams{
 			Listener: listener,
 			Logger:   logging.NewDefaultLoggerFactory().NewLogger("nat-demo/tcp"),
 		})
+		if err != nil {
+			return fmt.Errorf("scenario %s: new tcp mux default: %w", sc.Key, err)
+		}
+
 		opts = append(opts, ice.WithTCPMux(tcpMux))
 		fmt.Printf("TCP mux listening on %s\n", listener.Addr())
 		defer func() {

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/pion/logging"
-	"github.com/pion/stun/v4"
+	"github.com/pion/stun/v5"
 )
 
 // ErrGetTransportAddress can't convert net.Addr to underlying type (UDPAddr or TCPAddr).
@@ -67,7 +67,11 @@ type TCPMuxParams struct {
 }
 
 // NewTCPMuxDefault creates a new instance of TCPMuxDefault.
-func NewTCPMuxDefault(params TCPMuxParams) *TCPMuxDefault {
+func NewTCPMuxDefault(params TCPMuxParams) (*TCPMuxDefault, error) {
+	if params.Listener == nil {
+		return nil, errNilTCPMuxParamsListener
+	}
+
 	if params.Logger == nil {
 		params.Logger = logging.NewDefaultLoggerFactory().NewLogger("ice")
 	}
@@ -93,7 +97,7 @@ func NewTCPMuxDefault(params TCPMuxParams) *TCPMuxDefault {
 		mux.start()
 	}()
 
-	return mux
+	return mux, nil
 }
 
 func (m *TCPMuxDefault) start() {

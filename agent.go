@@ -22,12 +22,12 @@ import (
 	"github.com/pion/ice/v5/internal/taskloop"
 	"github.com/pion/logging"
 	"github.com/pion/mdns/v2"
-	"github.com/pion/stun/v4"
+	"github.com/pion/stun/v5"
 	"github.com/pion/transport/v5"
 	"github.com/pion/transport/v5/packetio"
 	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/transport/v5/vnet"
-	"github.com/pion/turn/v5"
+	"github.com/pion/turn/v6"
 	"golang.org/x/net/proxy"
 )
 
@@ -1262,11 +1262,13 @@ func (a *Agent) addRemoteCandidate(cand Candidate) bool { //nolint:cyclop
 	return true
 }
 
-// setUniqueLiteCandidatePriority gives each local ICE-lite candidate a unique
-// priority.
+// setUniqueCandidatePriority gives each local candidate a unique
+// priority that doesn't depend on gather order, so it stays stable across ICE
+// restarts.
+
 // https://datatracker.ietf.org/doc/html/rfc8445#section-5.1.2
-func (a *Agent) setUniqueLiteCandidatePriority(cand Candidate) {
-	if !a.lite {
+func (a *Agent) setUniqueCandidatePriority(cand Candidate) {
+	if cand.hasPriorityOverride() {
 		return
 	}
 
@@ -1277,15 +1279,15 @@ func (a *Agent) setUniqueLiteCandidatePriority(cand Candidate) {
 		}
 	}
 
-	priority := cand.Priority()
 	for {
-		if _, ok := used[priority]; !ok {
-			cand.setPriority(priority)
+		if _, ok := used[cand.Priority()]; !ok {
+			return
+		}
+		if !cand.lowerLocalPreference() {
+			a.log.Warnf("No unique priority left for candidate %s, using %d", cand, cand.Priority())
 
 			return
 		}
-
-		priority -= 1 << 8
 	}
 }
 
@@ -1366,7 +1368,7 @@ func (a *Agent) addCandidateOnLoop(
 
 	a.setCandidateExtensions(cand, generation)
 	cand.start(a, candidateConn, a.startedCh)
-	a.setUniqueLiteCandidatePriority(cand)
+	a.setUniqueCandidatePriority(cand)
 	a.localCandidates[cand.NetworkType()] = append(set, cand)
 
 	for _, remote := range a.remoteCandidates[cand.NetworkType()] {
@@ -1771,6 +1773,18 @@ func (a *Agent) handleRoleConflict(msg *stun.Message, local, remote Candidate, r
 	}
 }
 
+// sendBadRequest rejects a request that lacks USERNAME or MESSAGE-INTEGRITY, as RFC 8489 section 9.1.3
+// requires. Some DDoS filters send such a request and only let peers that reject it through.
+func (a *Agent) sendBadRequest(msg *stun.Message, local, remote Candidate) {
+	out, err := stun.Build(msg, stun.BindingError, stun.CodeBadRequest, stun.Fingerprint)
+	if err != nil {
+		a.log.Warnf("Failed to build Bad Request from: %s to: %s error: %s", local, remote, err)
+
+		return
+	}
+	a.sendSTUN(out, local, remote)
+}
+
 // handleInbound processes STUN traffic from a remote candidate.
 func (a *Agent) handleInbound(msg *stun.Message, local Candidate, remote netip.AddrPort) { //nolint:cyclop
 	if msg == nil || local == nil {
@@ -1856,6 +1870,15 @@ func (a *Agent) handleInboundRequest(
 		local,
 		msg.Contains(stun.AttrUseCandidate),
 	)
+
+	if !msg.Contains(stun.AttrUsername) || !msg.Contains(stun.AttrMessageIntegrity) {
+		a.log.Debugf("Reject request without username or integrity from (%s)", remote)
+		if remoteCandidate != nil && stun.Fingerprint.Check(msg) == nil {
+			a.sendBadRequest(msg, local, remoteCandidate)
+		}
+
+		return nil, false
+	}
 
 	if err := stunx.AssertUsername(msg, a.localUfrag+":"+a.remoteUfrag); err != nil {
 		a.log.Warnf("Discard request with wrong username from (%s), %v", remote, err)

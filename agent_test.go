@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"strconv"
@@ -20,10 +21,10 @@ import (
 
 	"github.com/pion/ice/v5/internal/fakenet"
 	"github.com/pion/logging"
-	"github.com/pion/stun/v4"
+	"github.com/pion/stun/v5"
 	"github.com/pion/transport/v5/test"
 	"github.com/pion/transport/v5/vnet"
-	"github.com/pion/turn/v5"
+	"github.com/pion/turn/v6"
 	"github.com/stretchr/testify/require"
 )
 
@@ -2193,7 +2194,7 @@ func TestLiteLocalCandidatePrioritiesAreUnique(t *testing.T) {
 		candidate, err := NewCandidateHost(&CandidateHostConfig{Network: "udp", Address: "192.0.2." + strconv.Itoa(i+1), Port: 10000 + i, Component: ComponentRTP})
 		require.NoError(t, err)
 
-		agent.setUniqueLiteCandidatePriority(candidate)
+		agent.setUniqueCandidatePriority(candidate)
 		agent.localCandidates[candidate.NetworkType()] = append(agent.localCandidates[candidate.NetworkType()], candidate)
 
 		if i == 0 {
@@ -2202,8 +2203,146 @@ func TestLiteLocalCandidatePrioritiesAreUnique(t *testing.T) {
 			continue
 		}
 
-		require.Equal(t, previousPriority-(1<<8), candidate.Priority())
+		require.Equal(t, previousPriority-(1<<16), candidate.Priority())
 		previousPriority = candidate.Priority()
+	}
+}
+
+func TestTCPLocalCandidatePrioritiesKeepDirectionPref(t *testing.T) {
+	agent := &Agent{localCandidates: make(map[NetworkType][]Candidate), log: logging.NewDefaultLoggerFactory().NewLogger("ice")}
+
+	priorities := make(map[uint32]struct{})
+	for i := range maxTCPLocalPreferenceStep + 2 {
+		candidate, err := NewCandidateHost(&CandidateHostConfig{
+			Network:    tcp,
+			Address:    "192.0.2." + strconv.Itoa(i+1),
+			Port:       10000,
+			Component:  ComponentRTP,
+			Extensions: []CandidateExtension{{"tcptype", TCPTypePassive.String()}},
+		})
+		require.NoError(t, err)
+
+		agent.setUniqueCandidatePriority(candidate)
+		agent.localCandidates[candidate.NetworkType()] = append(agent.localCandidates[candidate.NetworkType()], candidate)
+
+		require.Equal(t, uint16(4), candidate.LocalPreference()>>13, "direction pref of candidate %d", i)
+		if i <= maxTCPLocalPreferenceStep {
+			require.NotContains(t, priorities, candidate.Priority())
+			priorities[candidate.Priority()] = struct{}{}
+		}
+	}
+}
+
+func TestLiteLocalCandidatePrioritiesDoNotDependOnGatherOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		network string
+		tcpType TCPType
+	}{
+		{name: "UDP", network: "udp"},
+		{name: "PassiveTCP", network: "tcp", tcpType: TCPTypePassive},
+		{name: "ActiveTCP", network: "tcp", tcpType: TCPTypeActive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newCandidate := func(address string) Candidate {
+				candidate, err := NewCandidateHost(&CandidateHostConfig{
+					Network:    tc.network,
+					Address:    address,
+					Port:       10000,
+					Component:  ComponentRTP,
+					Extensions: []CandidateExtension{{"tcptype", tc.tcpType.String()}},
+				})
+				require.NoError(t, err)
+
+				return candidate
+			}
+
+			gather := func(addresses ...string) map[string]uint32 {
+				agent := &Agent{lite: true, localCandidates: make(map[NetworkType][]Candidate)}
+				priorities := make(map[string]uint32)
+				for _, address := range addresses {
+					candidate := newCandidate(address)
+					agent.setUniqueCandidatePriority(candidate)
+					agent.localCandidates[candidate.NetworkType()] = append(
+						agent.localCandidates[candidate.NetworkType()], candidate,
+					)
+					priorities[address] = candidate.Priority()
+				}
+
+				return priorities
+			}
+
+			ipv4First := gather("192.0.2.1", "192.0.2.2", "2001:db8::1", "2001:db8::2")
+			ipv6First := gather("2001:db8::1", "2001:db8::2", "192.0.2.1", "192.0.2.2")
+			interleaved := gather("2001:db8::1", "192.0.2.1", "2001:db8::2", "192.0.2.2")
+			require.Equal(t, ipv4First, ipv6First)
+			require.Equal(t, ipv4First, interleaved)
+
+			require.Equal(t, ipv4First["192.0.2.1"], gather("192.0.2.1")["192.0.2.1"])
+			require.Equal(t, ipv4First["2001:db8::1"], gather("2001:db8::1")["2001:db8::1"])
+
+			unique := make(map[uint32]struct{})
+			for _, priority := range ipv4First {
+				unique[priority] = struct{}{}
+			}
+			require.Len(t, unique, len(ipv4First))
+
+			require.Greater(t, ipv4First["2001:db8::1"], ipv4First["192.0.2.1"])
+		})
+	}
+}
+
+func TestRelayLocalCandidatePrioritiesKeepProtocolPref(t *testing.T) {
+	agent := &Agent{localCandidates: make(map[NetworkType][]Candidate), log: logging.NewDefaultLoggerFactory().NewLogger("ice")}
+
+	priorities := make(map[uint32]struct{})
+	lowestOfPreviousProtocol := uint32(math.MaxUint32)
+	for _, protocol := range []string{udp, relayProtocolDTLS, tcp, relayProtocolTLS} {
+		lowest := uint32(math.MaxUint32)
+		for i := range maxRelayLocalPreferenceStep + 2 {
+			candidate, err := NewCandidateRelay(&CandidateRelayConfig{
+				Network:       udp,
+				Address:       "192.0.2." + strconv.Itoa(i+1),
+				Port:          10000,
+				Component:     ComponentRTP,
+				RelayProtocol: protocol,
+			})
+			require.NoError(t, err)
+
+			agent.setUniqueCandidatePriority(candidate)
+			agent.localCandidates[candidate.NetworkType()] = append(agent.localCandidates[candidate.NetworkType()], candidate)
+
+			require.Equal(
+				t, relayProtocolPreference(protocol), candidate.LocalPreference()>>13,
+				"protocol pref of %s candidate %d", protocol, i,
+			)
+			require.Less(t, candidate.Priority(), lowestOfPreviousProtocol, "%s candidate %d", protocol, i)
+			if i <= maxRelayLocalPreferenceStep {
+				require.NotContains(t, priorities, candidate.Priority())
+				priorities[candidate.Priority()] = struct{}{}
+			}
+			lowest = min(lowest, candidate.Priority())
+		}
+		lowestOfPreviousProtocol = lowest
+	}
+}
+
+func TestLiteLocalCandidatePriorityKeepsOverride(t *testing.T) {
+	agent := &Agent{lite: true, localCandidates: make(map[NetworkType][]Candidate)}
+
+	for i := range 2 {
+		candidate, err := NewCandidateHost(&CandidateHostConfig{
+			Network:   "udp",
+			Address:   "192.0.2." + strconv.Itoa(i+1),
+			Port:      10000,
+			Component: ComponentRTP,
+			Priority:  200,
+		})
+		require.NoError(t, err)
+
+		agent.setUniqueCandidatePriority(candidate)
+		agent.localCandidates[candidate.NetworkType()] = append(agent.localCandidates[candidate.NetworkType()], candidate)
+		require.Equal(t, uint32(200), candidate.Priority())
 	}
 }
 
@@ -2608,6 +2747,7 @@ func TestAcceptAggressiveNomination(t *testing.T) { //nolint:cyclop
 			var bcandidates []Candidate
 			bcandidates, err = bAgent.GetLocalCandidates()
 			require.NoError(t, err)
+			selectedPriority := aAgent.getSelectedPair().Remote.Priority()
 
 			for _, cand := range bcandidates {
 				if cand != bAgent.getSelectedPair().Local { //nolint:nestif
@@ -2617,9 +2757,9 @@ func TestAcceptAggressiveNomination(t *testing.T) { //nolint:cyclop
 							for _, candidate := range candidates {
 								if candidate.Equal(cand) {
 									if tc.useHigherPriority {
-										candidate.(*CandidateHost).priorityOverride += 1000 //nolint:forcetypeassert
+										candidate.(*CandidateHost).priorityOverride = selectedPriority + 1000 //nolint:forcetypeassert
 									} else {
-										candidate.(*CandidateHost).priorityOverride -= 1000 //nolint:forcetypeassert
+										candidate.(*CandidateHost).priorityOverride = selectedPriority - 1000 //nolint:forcetypeassert
 									}
 
 									break expected_change_priority
@@ -2638,9 +2778,9 @@ func TestAcceptAggressiveNomination(t *testing.T) { //nolint:cyclop
 							for _, candidate := range candidates {
 								if candidate.Equal(cand) {
 									if tc.useHigherPriority {
-										candidate.(*CandidateHost).priorityOverride += 500 //nolint:forcetypeassert
+										candidate.(*CandidateHost).priorityOverride = selectedPriority + 500 //nolint:forcetypeassert
 									} else {
-										candidate.(*CandidateHost).priorityOverride -= 500 //nolint:forcetypeassert
+										candidate.(*CandidateHost).priorityOverride = selectedPriority - 500 //nolint:forcetypeassert
 									}
 
 									break change_priority
@@ -3501,7 +3641,10 @@ func newMuxForAddr(t *testing.T, addr *net.UDPAddr, loggerFactory logging.Logger
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pc.Close() })
 
-	return NewUDPMuxDefault(UDPMuxParams{Logger: loggerFactory.NewLogger("ice"), UDPConn: pc})
+	mux, err := NewUDPMuxDefault(UDPMuxParams{Logger: loggerFactory.NewLogger("ice"), UDPConn: pc})
+	require.NoError(t, err)
+
+	return mux
 }
 
 // TestMuxAgent is an end to end test over UDP mux, ensuring two agents could connect over mux.
@@ -4098,7 +4241,8 @@ func TestAddressRewriteSystem(t *testing.T) { //nolint:cyclop,maintidx
 	t.Run("host gathering through UDP mux", func(t *testing.T) {
 		packetConn, listenErr := virtualNet.net0.ListenPacket("udp4", net.JoinHostPort(vnetLocalIPA, "0"))
 		require.NoError(t, listenErr)
-		mux := NewUDPMuxDefault(UDPMuxParams{UDPConn: packetConn, Net: virtualNet.net0})
+		mux, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: packetConn, Net: virtualNet.net0})
+		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, mux.Close()) })
 
 		tests := rewriteCases(CandidateTypeHost, vnetLocalIPA, "203.0.113.23", "203.0.113.24", "2001:db8::23")
@@ -4632,6 +4776,79 @@ func TestConsentExpirySurvivesStateChanges(t *testing.T) {
 				stun.NewShortTermIntegrity(agent.remotePwd), stun.Fingerprint)
 			require.False(t, agent.handleInboundResponse(remote, local, remote.addrPort(), success))
 			require.True(t, pair.consentRevoked)
+		})
+	}
+}
+
+type recordingPacketConn struct {
+	fakenet.MockPacketConn
+	sent [][]byte
+}
+
+func (c *recordingPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) {
+	c.sent = append(c.sent, append([]byte(nil), b...))
+
+	return len(b), nil
+}
+
+func TestAgentRejectsRequestWithoutCredentials(t *testing.T) {
+	const known = "172.17.0.3:999"
+	username := stun.NewUsername("local:remote")
+	integrity := stun.NewShortTermIntegrity("password")
+
+	for _, tc := range []struct {
+		name     string
+		from     string
+		setters  []stun.Setter
+		rejected bool
+	}{
+		{"fingerprint only", known, []stun.Setter{stun.Fingerprint}, true},
+		{"no integrity", known, []stun.Setter{username, stun.Fingerprint}, true},
+		{"no username", known, []stun.Setter{integrity, stun.Fingerprint}, true},
+		{"no fingerprint", known, nil, false},
+		{"unknown remote", "172.17.0.4:999", []stun.Setter{stun.Fingerprint}, false},
+		{"wrong username", known, []stun.Setter{username, integrity, stun.Fingerprint}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent, err := NewAgent()
+			require.NoError(t, err)
+			defer func() {
+				require.NoError(t, agent.Close())
+			}()
+
+			local, err := NewCandidateHost(&CandidateHostConfig{
+				Network: "udp", Address: "192.168.0.2", Port: 777, Component: 1,
+			})
+			require.NoError(t, err)
+			conn := &recordingPacketConn{}
+			local.conn = conn
+
+			remote, err := NewCandidateHost(&CandidateHostConfig{
+				Network: "udp", Address: "172.17.0.3", Port: 999, Component: 1,
+			})
+			require.NoError(t, err)
+
+			request, err := stun.Build(append([]stun.Setter{stun.BindingRequest, stun.TransactionID}, tc.setters...)...)
+			require.NoError(t, err)
+
+			var remotes []Candidate
+			require.NoError(t, agent.loop.Run(agent.loop, func(_ context.Context) {
+				agent.selector = &controllingSelector{agent: agent, log: agent.log}
+				agent.remoteCandidates[local.NetworkType()] = []Candidate{remote}
+				agent.handleInbound(request, local, netip.MustParseAddrPort(tc.from)) //nolint:contextcheck
+				remotes = agent.remoteCandidates[local.NetworkType()]
+			}))
+
+			require.Len(t, remotes, 1)
+			require.True(t, remote.LastReceived().IsZero())
+			if !tc.rejected {
+				require.Empty(t, conn.sent)
+
+				return
+			}
+			want, err := stun.Build(request, stun.BindingError, stun.CodeBadRequest, stun.Fingerprint)
+			require.NoError(t, err)
+			require.Equal(t, [][]byte{want.Raw}, conn.sent)
 		})
 	}
 }
