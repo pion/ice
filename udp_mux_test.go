@@ -1242,3 +1242,43 @@ func TestNewUDPMuxDefault_UnspecifiedAddr_AutoInitNet(t *testing.T) {
 		require.Equal(t, wantPort, ua.Port, "listen addresses should reuse the same UDP port")
 	}
 }
+
+func TestUDPMuxSharedCandidatePacketOrder(t *testing.T) {
+	t.Cleanup(test.CheckRoutines(t))
+	defer test.TimeOut(10 * time.Second).Stop()
+
+	muxNet, peerNet, stop := newUDPMuxTestVNet(t, udpMuxTestIP1)
+	t.Cleanup(stop)
+	mux, err := NewMultiUDPMuxFromPort(7778, UDPMuxFromPortWithNet(muxNet), UDPMuxFromPortWithNetworks(NetworkTypeUDP4))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, mux.Close()) })
+
+	server, err := NewAgent(WithNet(muxNet), WithUDPMux(mux), WithMulticastDNSMode(MulticastDNSModeDisabled),
+		WithAddressRewriteRules(AddressRewriteRule{
+			Local: udpMuxTestIP1, External: []string{udpMuxTestIP2, "192.0.2.4"}, AsCandidateType: CandidateTypeHost, Mode: AddressRewriteAppend,
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	client, err := NewAgent(WithNet(peerNet), WithMulticastDNSMode(MulticastDNSModeDisabled))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+
+	opts := []GatherOption{WithNetworkTypes([]NetworkType{NetworkTypeUDP4}), WithCandidateTypes([]CandidateType{CandidateTypeHost})}
+	receiver, sender := connect(t, server, client, opts, opts)
+	candidates, err := server.GetLocalCandidates()
+	require.NoError(t, err)
+	require.Len(t, candidates, 3)
+	require.Eventually(t, func() bool {
+		pairs := server.GetCandidatePairsStats()
+
+		return len(pairs) == 3 && pairs[0].ResponsesReceived > 0 && pairs[1].ResponsesReceived > 0 && pairs[2].ResponsesReceived > 0
+	}, time.Second, 10*time.Millisecond)
+
+	require.NoError(t, receiver.SetReadDeadline(time.Now().Add(5*time.Second)))
+	burst := test.Options{MsgSize: 4, MsgCount: 1000}
+	require.NoError(t, candidates[1].close())
+	require.NoError(t, test.Stress(sender, receiver, burst))
+
+	require.NoError(t, candidates[0].close())
+	require.NoError(t, test.Stress(sender, receiver, burst))
+}

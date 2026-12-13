@@ -28,7 +28,7 @@ type pendingNomination struct {
 // responseSymmetric implements the transport-address check in RFC 8445 §7.2.5.2.1.
 func responseSymmetric(pendingRequest *bindingRequest, local Candidate, remoteAddr netip.AddrPort) bool {
 	return pendingRequest.networkType == local.NetworkType() &&
-		addrPortEqual(pendingRequest.source, local.addrPort()) &&
+		addrPortEqual(pendingRequest.source.addrPort(), local.addrPort()) &&
 		addrPortEqual(pendingRequest.destination, remoteAddr)
 }
 

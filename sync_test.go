@@ -114,7 +114,7 @@ func TestAgentCloseAbortsBlockedUDPMuxWrite(t *testing.T) {
 
 		local, err := NewCandidateHost(&CandidateHostConfig{Network: NetworkTypeUDP4.String(), Address: "192.0.2.1", Port: 1, Component: ComponentRTP})
 		require.NoError(t, err)
-		local.start(agent, muxedConn, agent.startedCh)
+		local.start(agent, muxedConn)
 
 		remote, err := NewCandidateHost(&CandidateHostConfig{Network: NetworkTypeUDP4.String(), Address: "192.0.2.2", Port: 2, Component: ComponentRTP})
 		require.NoError(t, err)
