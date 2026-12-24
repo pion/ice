@@ -49,7 +49,8 @@ type UDPMuxDefault struct {
 
 	// addrPortConn is non-nil when params.UDPConn supports allocation-free
 	// netip.AddrPort reads and writes.
-	addrPortConn AddrPortReaderWriter
+	addrPortConn     AddrPortReaderWriter
+	trafficClassConn *net.UDPConn
 
 	mu sync.Mutex
 
@@ -145,6 +146,9 @@ func newUDPMuxDefault(params UDPMuxParams) *UDPMuxDefault {
 		isUnspecified: isUnspecified,
 	}
 	mux.addrPortConn = asAddrPortReaderWriter(params.UDPConn)
+	if supportsTrafficClassWrite {
+		mux.trafficClassConn, _ = params.UDPConn.(*net.UDPConn)
+	}
 
 	return mux
 }
@@ -321,7 +325,7 @@ func (m *UDPMuxDefault) writeTo(buf []byte, rAddr net.Addr) (n int, err error) {
 // this method when the underlying connection supports netip.AddrPort
 // reads and writes, otherwise an extra allocation occurs in the writeTo
 // fallback.
-func (m *UDPMuxDefault) writeToUDPAddrPort(buf []byte, rAddr netip.AddrPort) (n int, err error) {
+func (m *UDPMuxDefault) writeToUDPAddrPort(buf []byte, rAddr netip.AddrPort, class *uint8) (n int, err error) {
 	if m.addrPortConn == nil {
 		// GetConn does not expose netip.AddrPort writes in this case.
 		// This fallback only exists for defensive purposes and is not
@@ -337,6 +341,10 @@ func (m *UDPMuxDefault) writeToUDPAddrPort(buf []byte, rAddr netip.AddrPort) (n 
 	defer func() {
 		err = m.finishWrite(err)
 	}()
+
+	if class != nil {
+		return writeTrafficClass(m.trafficClassConn, buf, rAddr, *class)
+	}
 
 	return m.addrPortConn.WriteToAddrPort(buf, rAddr)
 }
