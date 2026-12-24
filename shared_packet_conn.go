@@ -47,6 +47,24 @@ type sharedPacketConn struct {
 	readDeadline atomic.Pointer[time.Time]
 }
 
+// sharesMuxedConn reports whether both conns wrap the same muxed connection.
+func sharesMuxedConn(a, b net.PacketConn) bool {
+	underlyingA := underlyingMuxedConn(a)
+
+	return underlyingA != nil && underlyingA == underlyingMuxedConn(b)
+}
+
+func underlyingMuxedConn(conn net.PacketConn) muxedPacketConn {
+	switch c := conn.(type) {
+	case *sharedAddrPortConn:
+		return c.underlying
+	case *sharedPacketConn:
+		return c.underlying
+	default:
+		return nil
+	}
+}
+
 // newSharedPacketConn increments the shared refcount and returns a wrapper.
 // Each returned wrapper must have Close called exactly once.
 func newSharedPacketConn(u muxedPacketConn, refs *atomic.Int32) *sharedPacketConn {

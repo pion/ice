@@ -2100,11 +2100,16 @@ func TestGatherAddressRewriteAppendHostMux(t *testing.T) { //nolint:cyclop
 				group := byPort[port]
 				require.Len(t, group, 2, "two aliases per mux port")
 				require.ElementsMatch(t, []string{localIP.String(), testCase.external}, []string{group[0].Address(), group[1].Address()})
-				first, second := unwrap(group[0]), unwrap(group[1])
-				require.NotSame(t, first, second)
-				require.Same(t, first.underlying, second.underlying)
-				require.Equal(t, int32(2), first.refs.Load())
-				wrappers = append(wrappers, first)
+				owner, alias := group[0], group[1]
+				if owner.connOwner() != nil {
+					owner, alias = alias, owner
+				}
+				require.Nil(t, owner.connOwner())
+				require.Same(t, &owner.candidateBase, alias.connOwner())
+				require.Nil(t, alias.conn)
+				wrapper := unwrap(owner)
+				require.Equal(t, int32(1), wrapper.refs.Load(), "the alias holds no reference")
+				wrappers = append(wrappers, wrapper)
 			}
 			if len(wrappers) > 1 {
 				require.NotSame(t, wrappers[0].underlying, wrappers[1].underlying, "different mux ports own distinct connections")
@@ -2112,7 +2117,7 @@ func TestGatherAddressRewriteAppendHostMux(t *testing.T) { //nolint:cyclop
 
 			require.NoError(t, agent.Close())
 			for _, wrapper := range wrappers {
-				require.Zero(t, wrapper.refs.Load(), "closing the agent releases every alias")
+				require.Zero(t, wrapper.refs.Load(), "closing the agent releases the connection")
 			}
 		})
 	}

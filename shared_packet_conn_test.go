@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/transport/v5/test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -267,4 +268,47 @@ func TestSharedPacketConn_ReadWriteAfterCloseReturnsClosed(t *testing.T) {
 	// wrapperB is untouched.
 	require.Equal(t, int32(1), refs.Load())
 	require.Zero(t, underlying.closeCount.Load())
+}
+
+func TestSharedMuxConnPacketOrder(t *testing.T) {
+	run := func(t *testing.T, network NetworkType, server, client *Agent) {
+		t.Helper()
+
+		gatherAndExchangeCandidates(t, server, client, hostGatherOptions(network), hostGatherOptions(network))
+		locals, err := server.GetLocalCandidates()
+		require.NoError(t, err)
+		require.Greater(t, len(locals), 1)
+		sender, receiver := connectGathered(t, client, server)
+		require.Len(t, server.GetCandidatePairsStats(), 1)
+		requireOrderedPackets(t, sender, receiver)
+	}
+
+	t.Run("UDP append rule", func(t *testing.T) {
+		t.Cleanup(test.CheckRoutines(t))
+		muxNet, peerNet, stop := newUDPMuxTestVNet(t, udpMuxTestIP1)
+		t.Cleanup(stop)
+		server := newAliasTestAgent(t, WithNet(muxNet), WithUDPMux(newAliasTestUDPMux(t, muxNet, udpMuxTestIP1)),
+			hostAppendRule(udpMuxTestIP1, "192.0.2.4", "192.0.2.5"))
+		run(t, NetworkTypeUDP4, server, newAliasTestAgent(t, WithNet(peerNet)))
+	})
+
+	t.Run("UDP unspecified address", func(t *testing.T) {
+		t.Cleanup(test.CheckRoutines(t))
+		muxNet, peerNet, stop := newUDPMuxTestVNet(t, udpMuxTestIP1, udpMuxTestIP2)
+		t.Cleanup(stop)
+		server := newAliasTestAgent(t, WithNet(muxNet), WithUDPMux(newAliasTestUDPMux(t, muxNet, "0.0.0.0")))
+		run(t, NetworkTypeUDP4, server, newAliasTestAgent(t, WithNet(peerNet)))
+	})
+
+	t.Run("TCP append rule", func(t *testing.T) {
+		t.Cleanup(test.CheckRoutines(t))
+		listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		require.NoError(t, err)
+		mux, err := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 20})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, mux.Close()) })
+		loopback := WithIPFilter(func(info IPFilterInfo) bool { return info.IP.IsLoopback() })
+		server := newAliasTestAgent(t, WithIncludeLoopback(), WithTCPMux(mux), hostAppendRule("127.0.0.1", "192.0.2.4"))
+		run(t, NetworkTypeTCP4, server, newAliasTestAgent(t, WithIncludeLoopback(), loopback))
+	})
 }

@@ -4330,6 +4330,45 @@ func TestAddressRewriteSystem(t *testing.T) { //nolint:cyclop,maintidx
 	})
 }
 
+// The peer can only reach the alias address: the owner's address is behind a NAT.
+func TestAliasCandidateConnectivityBehindNAT(t *testing.T) {
+	for _, controlling := range []bool{true, false} {
+		name := "mux side controlled"
+		if controlling {
+			name = "mux side controlling"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(test.CheckRoutines(t))
+			natType := &vnet.NATType{Mode: vnet.NATModeNAT1To1}
+			network, err := buildVNet(natType, natType)
+			require.NoError(t, err)
+			t.Cleanup(network.close)
+
+			server := newAliasTestAgent(t, WithNet(network.net0), WithUDPMux(newAliasTestUDPMux(t, network.net0, vnetLocalIPA)),
+				hostAppendRule(vnetLocalIPA, vnetGlobalIPA))
+			client := newAliasTestAgent(t, WithNet(network.net1), hostAppendRule(vnetLocalIPB, vnetGlobalIPB))
+			gatherAndExchangeCandidates(t, server, client, hostGatherOptions(NetworkTypeUDP4), hostGatherOptions(NetworkTypeUDP4))
+
+			var serverConn, clientConn *Conn
+			if controlling {
+				clientConn, serverConn = connectGathered(t, client, server)
+			} else {
+				serverConn, clientConn = connectGathered(t, server, client)
+			}
+			requireOrderedPackets(t, clientConn, serverConn)
+			requireOrderedPackets(t, serverConn, clientConn)
+
+			selected, err := client.GetSelectedCandidatePair()
+			require.NoError(t, err)
+			require.Equal(t, vnetGlobalIPA, selected.Remote.Address())
+			require.Equal(t, CandidateTypeHost, selected.Remote.Type())
+			selected, err = server.GetSelectedCandidatePair()
+			require.NoError(t, err)
+			require.Equal(t, vnetLocalIPA, selected.Local.Address())
+		})
+	}
+}
+
 func TestConnectivityVNetNAT1To1SharedFoundation(t *testing.T) {
 	defer test.CheckRoutines(t)()
 

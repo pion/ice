@@ -44,6 +44,10 @@ type candidateBase struct {
 	// addrPortConn is non-nil when conn opts in to AddrPortReaderWriter.
 	addrPortConn AddrPortReaderWriter
 
+	// owner is set on an alias(created by append rewrite rule): a candidate that is advertised,
+	// but whose packets are sent, received and paired by the owner of the shared mux conn.
+	owner *candidateBase
+
 	currAgent *Agent
 	closeCh   chan struct{}
 	closedCh  chan struct{}
@@ -672,6 +676,15 @@ func (c *candidateBase) addr() net.Addr {
 
 func (c *candidateBase) addrPort() netip.AddrPort {
 	return c.resolvedAddrPort
+}
+
+func (c *candidateBase) setConnOwner(a *Agent, owner *candidateBase) {
+	c.currAgent = a
+	c.owner = owner
+}
+
+func (c *candidateBase) connOwner() *candidateBase {
+	return c.owner
 }
 
 func (c *candidateBase) canWriteTo(remote Candidate) bool {

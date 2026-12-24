@@ -56,6 +56,65 @@ func newUDPMuxTestVNet(t *testing.T, muxIPs ...string) (*vnet.Net, *vnet.Net, fu
 	return muxNet, peerNet, func() { require.NoError(t, router.Stop()) }
 }
 
+func newAliasTestAgent(t *testing.T, options ...AgentOption) *Agent {
+	t.Helper()
+
+	agent, err := NewAgent(append(options, WithMulticastDNSMode(MulticastDNSModeDisabled))...)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, agent.Close()) })
+
+	return agent
+}
+
+func newAliasTestUDPMux(t *testing.T, muxNet *vnet.Net, ip string) UDPMux {
+	t.Helper()
+
+	conn, err := muxNet.ListenUDP(udp4, &net.UDPAddr{IP: net.ParseIP(ip), Port: 7778})
+	require.NoError(t, err)
+	mux, err := NewUDPMuxDefault(UDPMuxParams{UDPConn: conn, Net: muxNet})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, mux.Close()) })
+
+	return mux
+}
+
+func hostGatherOptions(network NetworkType) []GatherOption {
+	return []GatherOption{WithNetworkTypes([]NetworkType{network}), WithCandidateTypes([]CandidateType{CandidateTypeHost})}
+}
+
+func hostAppendRule(local string, external ...string) AgentOption {
+	return WithAddressRewriteRules(AddressRewriteRule{
+		Local: local, External: external, AsCandidateType: CandidateTypeHost, Mode: AddressRewriteAppend,
+	})
+}
+
+func requireOrderedPackets(t *testing.T, sender, receiver *Conn) {
+	t.Helper()
+
+	const count = 5000
+	go func() {
+		buf := make([]byte, 4)
+		for i := range uint32(count) {
+			binary.BigEndian.PutUint32(buf, i)
+			if _, err := sender.Write(buf); err != nil {
+				return
+			}
+			if i%20 == 19 {
+				time.Sleep(100 * time.Microsecond)
+			}
+		}
+	}()
+
+	require.NoError(t, receiver.SetReadDeadline(time.Now().Add(10*time.Second)))
+	buf := make([]byte, 16)
+	for want := range uint32(count) {
+		n, err := receiver.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, 4, n)
+		require.Equal(t, want, binary.BigEndian.Uint32(buf))
+	}
+}
+
 func TestUDPMux(t *testing.T) {
 	defer test.CheckRoutines(t)()
 

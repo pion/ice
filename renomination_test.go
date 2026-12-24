@@ -13,6 +13,7 @@ import (
 
 	"github.com/pion/ice/v5/internal/fakenet"
 	"github.com/pion/stun/v5"
+	"github.com/pion/transport/v5/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -970,4 +971,51 @@ func TestAgentWithCustomNominationAttribute(t *testing.T) {
 		_, err := NewAgent(WithNominationAttribute(0x0000))
 		assert.ErrorIs(t, err, ErrInvalidNominationAttribute)
 	})
+}
+
+func TestRenominateAliasCandidate(t *testing.T) {
+	t.Cleanup(test.CheckRoutines(t))
+	muxNet, peerNet, stop := newUDPMuxTestVNet(t, udpMuxTestIP1)
+	t.Cleanup(stop)
+	server := newAliasTestAgent(t, WithNet(muxNet), WithUDPMux(newAliasTestUDPMux(t, muxNet, udpMuxTestIP1)),
+		hostAppendRule(udpMuxTestIP1, "192.0.2.4"), WithRenomination(DefaultNominationValueGenerator()))
+	client := newAliasTestAgent(t, WithNet(peerNet))
+	gatherAndExchangeCandidates(t, server, client, hostGatherOptions(NetworkTypeUDP4), hostGatherOptions(NetworkTypeUDP4))
+	connectGathered(t, client, server)
+
+	locals, err := server.GetLocalCandidates()
+	require.NoError(t, err)
+	require.Len(t, locals, 2)
+	remotes, err := server.GetRemoteCandidates()
+	require.NoError(t, err)
+	require.NotEmpty(t, remotes)
+
+	lastNomination := func(agent *Agent) (value uint32) {
+		require.NoError(t, agent.loop.Run(agent.loop, func(context.Context) {
+			var last *uint32
+			switch selector := agent.getSelector().(type) {
+			case *controllingSelector:
+				last = selector.lastNomination
+			case *controlledSelector:
+				last = selector.lastNomination
+			}
+			if last != nil {
+				value = *last
+			}
+		}))
+
+		return value
+	}
+	for _, local := range locals {
+		previous := lastNomination(server)
+		require.NoError(t, server.RenominateCandidate(local, remotes[0]))
+		// The controlling side records the nomination once the peer has accepted it.
+		require.Eventually(t, func() bool { return lastNomination(server) > previous }, 5*time.Second, 10*time.Millisecond,
+			"nomination of %s did not complete", local)
+		require.Equal(t, lastNomination(server), lastNomination(client))
+
+		selected, err := server.GetSelectedCandidatePair()
+		require.NoError(t, err)
+		require.Equal(t, udpMuxTestIP1, selected.Local.Address(), "the owner stays selected")
+	}
 }

@@ -918,6 +918,10 @@ func isMulticastDNSCandidate(cand Candidate) bool {
 
 // https://datatracker.ietf.org/doc/html/draft-ietf-mmusic-mdns-ice-candidates#section-3.3.2
 func canPair(local, remote Candidate) bool {
+	// don't pair alias candidate
+	if local.connOwner() != nil {
+		return false
+	}
 	if local.Type() == CandidateTypeRelay && isMulticastDNSCandidate(remote) {
 		return false
 	}
@@ -1367,7 +1371,15 @@ func (a *Agent) addCandidateOnLoop(
 	}
 
 	a.setCandidateExtensions(cand, generation)
-	cand.start(a, candidateConn, a.startedCh)
+	// Only one candidate may read a mux connection, or packets get reordered.
+	if owner := a.findConnOwner(candidateConn); owner != nil {
+		cand.setConnOwner(a, owner)
+		if err := candidateConn.Close(); err != nil {
+			a.log.Warnf("Failed to release shared connection of %s: %v", cand, err)
+		}
+	} else {
+		cand.start(a, candidateConn, a.startedCh)
+	}
 	a.setUniqueCandidatePriority(cand)
 	a.localCandidates[cand.NetworkType()] = append(set, cand)
 
@@ -1564,6 +1576,21 @@ func (a *Agent) registerStartedCandidate(c *candidateBase) {
 		a.startedCandidates = make(map[*candidateBase]struct{})
 	}
 	a.startedCandidates[c] = struct{}{}
+}
+
+// findConnOwner returns the started candidate that already uses the mux
+// connection behind conn, or nil.
+func (a *Agent) findConnOwner(conn net.PacketConn) *candidateBase {
+	a.startedCandidatesMu.Lock()
+	defer a.startedCandidatesMu.Unlock()
+
+	for c := range a.startedCandidates {
+		if sharesMuxedConn(c.conn, conn) {
+			return c
+		}
+	}
+
+	return nil
 }
 
 func (a *Agent) unregisterStartedCandidate(c *candidateBase) {
@@ -2226,7 +2253,15 @@ func (a *Agent) renominateCandidate(slot *atomic.Pointer[pendingNomination]) err
 	}
 
 	// Find the candidate pair
-	pair := a.findPair(pending.local, pending.remote)
+	local := pending.local
+	for _, candidate := range a.localCandidates[local.NetworkType()] {
+		if owner := candidate.connOwner(); owner != nil && candidate.Equal(local) {
+			local = owner
+
+			break
+		}
+	}
+	pair := a.findPair(local, pending.remote)
 	if pair == nil {
 		return ErrCandidatePairNotFound
 	}
