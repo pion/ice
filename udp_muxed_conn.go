@@ -27,6 +27,7 @@ type udpMuxedConnParams struct {
 
 // udpMuxedConn represents a logical packet conn for a single remote as identified by ufrag.
 type udpMuxedConn struct {
+	muxReaders
 	params *udpMuxedConnParams
 	// Remote addresses that we have sent to on this conn
 	addresses []netip.AddrPort

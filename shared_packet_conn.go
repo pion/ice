@@ -10,10 +10,53 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+// muxReaders hands off the receive loop to the next candidate when the current reader exits.
+type muxReaders struct {
+	mu      sync.Mutex
+	readers []*candidateBase
+}
+
+func (c *muxReaders) addReader(candidate *candidateBase) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.readers = append(c.readers, candidate)
+
+	return len(c.readers) == 1
+}
+
+func (c *muxReaders) advanceReader() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.readers = slices.Delete(c.readers, 0, 1)
+	if len(c.readers) > 0 {
+		next := c.readers[0]
+		go next.recvLoop(next.agent().startedCh)
+	}
+}
+
+func (c *muxReaders) removeWaitingReader(candidate *candidateBase) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if i := slices.Index(c.readers, candidate); i > 0 {
+		c.readers = slices.Delete(c.readers, i, i+1)
+		close(candidate.closedCh)
+	}
+}
+
+type readerMux interface {
+	addReader(*candidateBase) bool
+	advanceReader()
+	removeWaitingReader(*candidateBase)
+}
 
 type muxedPacketConn interface {
 	net.PacketConn

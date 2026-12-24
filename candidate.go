@@ -91,6 +91,7 @@ type Candidate interface {
 
 	addr() net.Addr
 	addrPort() netip.AddrPort
+	muxConn() readerMux
 	canWriteTo(Candidate) bool
 	filterForLocationTracking() bool
 	agent() *Agent
