@@ -35,6 +35,7 @@ type bindingRequest struct {
 	timestamp       time.Time
 	transactionID   [stun.TransactionIDSize]byte
 	destination     netip.AddrPort
+	local           Candidate   // Identifies the sender when several candidates share a mux connection.
 	networkType     NetworkType // Transport the request was sent over; destination alone omits it.
 	isControlling   bool        // Role advertised in this request.
 	isUseCandidate  bool
@@ -1706,6 +1707,7 @@ func (a *Agent) sendBindingRequest(msg *stun.Message, local, remote Candidate) {
 		timestamp:       time.Now(),
 		transactionID:   msg.TransactionID,
 		destination:     remote.addrPort(),
+		local:           local,
 		networkType:     remote.NetworkType(),
 		isControlling:   msg.Contains(stun.AttrICEControlling),
 		isUseCandidate:  msg.Contains(stun.AttrUseCandidate),
@@ -1868,6 +1870,7 @@ func (a *Agent) handleInbound(msg *stun.Message, local Candidate, remote netip.A
 		return
 	}
 
+	local = a.localForMuxPacket(local, remote, msg)
 	remoteCandidate := a.findRemoteCandidate(local.NetworkType(), remote)
 
 	switch msg.Type.Class {
@@ -1900,6 +1903,40 @@ func canHandleInbound(msg *stun.Message) bool {
 			msg.Type.Class == stun.ClassErrorResponse)
 }
 
+func isBindingResponse(msg *stun.Message) bool {
+	return msg != nil && (msg.Type == stun.BindingSuccess || msg.Type == stun.BindingError)
+}
+
+// On the agent loop, match responses to their sender and other packets to the source IP family.
+func (a *Agent) localForMuxPacket(reader Candidate, remote netip.AddrPort, msg *stun.Message) Candidate {
+	mux := reader.muxConn()
+	if mux == nil {
+		return reader
+	}
+	if isBindingResponse(msg) {
+		for i := range a.pendingBindingRequests {
+			req := &a.pendingBindingRequests[i]
+			if req.transactionID == msg.TransactionID && req.local.muxConn() == mux {
+				return req.local
+			}
+		}
+
+		return reader
+	}
+
+	// A rewrite rule can advertise both IP families on the same UDP mux.
+	network, _ := determineNetworkType(udp, remote.Addr())
+	if reader.NetworkType().IsUDP() && reader.NetworkType() != network {
+		for _, local := range a.localCandidates[network] {
+			if local.muxConn() == mux {
+				return local
+			}
+		}
+	}
+
+	return reader
+}
+
 func (a *Agent) handleInboundResponse(
 	remoteCandidate, local Candidate, remote netip.AddrPort, msg *stun.Message,
 ) bool {
@@ -1920,7 +1957,7 @@ func (a *Agent) handleInboundResponse(
 	return true
 }
 
-func (a *Agent) handleInboundRequest(
+func (a *Agent) handleInboundRequest( //nolint:cyclop
 	remoteCandidate, local Candidate, remote netip.AddrPort, msg *stun.Message,
 ) (remoteCand Candidate, ok bool) {
 	a.log.Tracef(
@@ -1980,6 +2017,12 @@ func (a *Agent) handleInboundRequest(
 		if !a.addRemoteCandidate(remoteCandidate) {
 			return nil, false
 		}
+	}
+
+	// After renomination, attribute keepalives to the selected pair even if another candidate reads.
+	selected := a.getSelectedPair()
+	if mux := local.muxConn(); mux != nil && selected != nil && selected.Local.muxConn() == mux && selected.Remote.Equal(remoteCandidate) {
+		local = selected.Local
 	}
 
 	// Support Remotes that don't set a TIE-BREAKER. Not standards compliant, but
@@ -2071,6 +2114,7 @@ func (a *Agent) handleInboundErrorResponse(
 func (a *Agent) validateNonSTUNTraffic(local Candidate, remote netip.AddrPort) (Candidate, bool) {
 	var remoteCandidate Candidate
 	if err := a.loop.Run(local.context(), func(context.Context) {
+		local = a.localForMuxPacket(local, remote, nil)
 		remoteCandidate = a.findRemoteCandidate(local.NetworkType(), remote)
 		if remoteCandidate == nil && a.lite && a.remoteLite {
 			// with no connectivity checks, a multi-candidate ICE-lite peer cannot

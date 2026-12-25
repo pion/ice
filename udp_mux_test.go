@@ -6,6 +6,7 @@
 package ice
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -43,11 +44,15 @@ type udpMuxTestCase struct {
 
 func newUDPMuxTestVNet(t *testing.T, muxIPs ...string) (*vnet.Net, *vnet.Net, func()) {
 	t.Helper()
-	router, err := vnet.NewRouter(&vnet.RouterConfig{CIDR: "192.0.2.0/24", LoggerFactory: logging.NewDefaultLoggerFactory()})
+	cidr, peerIP := "192.0.2.0/24", udpMuxTestPeerIP
+	if len(muxIPs) > 0 && netip.MustParseAddr(muxIPs[0]).Is6() {
+		cidr, peerIP = "2001:db8::/64", "2001:db8::3"
+	}
+	router, err := vnet.NewRouter(&vnet.RouterConfig{CIDR: cidr, LoggerFactory: logging.NewDefaultLoggerFactory()})
 	require.NoError(t, err)
 	muxNet, err := vnet.NewNet(&vnet.NetConfig{StaticIPs: muxIPs})
 	require.NoError(t, err)
-	peerNet, err := vnet.NewNet(&vnet.NetConfig{StaticIPs: []string{udpMuxTestPeerIP}})
+	peerNet, err := vnet.NewNet(&vnet.NetConfig{StaticIPs: []string{peerIP}})
 	require.NoError(t, err)
 	require.NoError(t, router.AddNet(muxNet))
 	require.NoError(t, router.AddNet(peerNet))
@@ -1257,5 +1262,90 @@ func TestNewUDPMuxDefault_UnspecifiedAddr_AutoInitNet(t *testing.T) {
 		ua, ok := a.(*net.UDPAddr)
 		require.True(t, ok, "returned listen address must be *net.UDPAddr")
 		require.Equal(t, wantPort, ua.Port, "listen addresses should reuse the same UDP port")
+	}
+}
+
+func newSharedUDPMuxAgents(t *testing.T, rule AddressRewriteRule, option AgentOption) (*Agent, *Agent) {
+	t.Helper()
+	network, err := determineNetworkType(udp, netip.MustParseAddr(rule.Local))
+	require.NoError(t, err)
+	muxNet, peerNet, stop := newUDPMuxTestVNet(t, rule.Local)
+	t.Cleanup(stop)
+	mux, err := NewMultiUDPMuxFromPort(7778, UDPMuxFromPortWithNet(muxNet), UDPMuxFromPortWithNetworks(network))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, mux.Close()) })
+
+	networkTypes := WithNetworkTypes([]NetworkType{network})
+	hostOnly := WithCandidateTypes([]CandidateType{CandidateTypeHost})
+	server, err := NewAgentWithOptions(networkTypes, hostOnly, option, WithNet(muxNet), WithUDPMux(mux),
+		WithMulticastDNSMode(MulticastDNSModeDisabled), WithAddressRewriteRules(rule))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	client, err := NewAgentWithOptions(networkTypes, hostOnly, WithNet(peerNet),
+		WithMulticastDNSMode(MulticastDNSModeDisabled), WithCheckInterval(10*time.Millisecond))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+
+	return server, client
+}
+
+func TestUDPMuxSharedCandidatePacketOrder(t *testing.T) {
+	t.Cleanup(test.CheckRoutines(t))
+	defer test.TimeOut(10 * time.Second).Stop()
+	rule := AddressRewriteRule{Local: udpMuxTestIP1, External: []string{udpMuxTestIP2}, Mode: AddressRewriteAppend}
+	server, client := newSharedUDPMuxAgents(t, rule, WithRenomination(DefaultNominationValueGenerator()))
+	testSharedMuxPacketOrder(t, server, client)
+}
+
+func renominateMuxAlias(t *testing.T, server *Agent) (reader, alias Candidate) {
+	t.Helper()
+	locals, err := server.GetLocalCandidates()
+	require.NoError(t, err)
+	require.Len(t, locals, 2)
+	initial := server.getSelectedPair()
+	require.NotNil(t, initial)
+	require.Equal(t, locals[0].ID(), initial.Local.ID())
+	require.NoError(t, server.loop.Run(server.loop, func(context.Context) {
+		err = server.RenominateCandidate(locals[1], initial.Remote)
+	}))
+	require.NoError(t, err)
+
+	return locals[0], locals[1]
+}
+
+func testSharedMuxPacketOrder(t *testing.T, server, client *Agent) {
+	t.Helper()
+	sender, receiver := connect(t, client, server)
+	require.NoError(t, receiver.SetReadDeadline(time.Now().Add(5*time.Second)))
+	require.NoError(t, test.Stress(sender, receiver, test.Options{MsgSize: 4, MsgCount: 1000}))
+
+	// Closing the original reader must leave the selected alias usable in both directions.
+	reader, alias := renominateMuxAlias(t, server)
+	require.Eventually(t, func() bool {
+		selected, ok := server.GetSelectedCandidatePairStats()
+
+		return ok && selected.LocalCandidateID == alias.ID()
+	}, time.Second, 10*time.Millisecond)
+	require.NoError(t, reader.close())
+	require.NoError(t, sender.SetReadDeadline(time.Now().Add(5*time.Second)))
+	require.NoError(t, test.StressDuplex(sender, receiver, test.Options{MsgSize: 4, MsgCount: 1}))
+}
+
+func TestUDPMuxSharedCandidateMixedFamilies(t *testing.T) {
+	const ipv6 = "2001:db8::1"
+	for local, alias := range map[string]string{udpMuxTestIP1: ipv6, ipv6: udpMuxTestIP1} {
+		t.Run(local, func(t *testing.T) {
+			t.Cleanup(test.CheckRoutines(t))
+			defer test.TimeOut(10 * time.Second).Stop()
+			rule := AddressRewriteRule{Local: local, External: []string{alias, local}}
+			server, client := newSharedUDPMuxAgents(t, rule, WithICELite(true))
+			require.NoError(t, client.SetRemoteICELite(true))
+			receiver, sender := connect(t, server, client)
+			pair := server.getSelectedPair()
+			require.NotNil(t, pair)
+			require.Equal(t, rule.Local, pair.Local.Address())
+			require.NoError(t, receiver.SetReadDeadline(time.Now().Add(time.Second)))
+			require.NoError(t, test.Stress(sender, receiver, test.Options{MsgSize: 4, MsgCount: 1}))
+		})
 	}
 }

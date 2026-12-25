@@ -16,6 +16,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUDPMuxSharedCandidateKeepaliveAfterRenomination(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rule := AddressRewriteRule{Local: udpMuxTestIP1, External: []string{udpMuxTestIP2}, Mode: AddressRewriteAppend}
+		agent, peer := newSharedUDPMuxAgents(t, rule, WithRenomination(DefaultNominationValueGenerator()))
+		connect(t, peer, agent)
+		_, alias := renominateMuxAlias(t, agent)
+		time.Sleep(2 * defaultKeepaliveInterval)
+		synctest.Wait()
+		selected := agent.getSelectedPair()
+		require.NotNil(t, selected)
+		require.Equal(t, alias.ID(), selected.Local.ID())
+		require.Positive(t, selected.RequestsReceived())
+
+		// Both agents should stay connected beyond the idle timeout.
+		time.Sleep(defaultDisconnectedTimeout + defaultFailedTimeout)
+		synctest.Wait()
+		require.Same(t, selected, agent.getSelectedPair())
+		require.NotNil(t, peer.getSelectedPair())
+	})
+}
+
 func TestUDPMuxWriteWatchdogIdleClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pc := newDeadlineBlockingPacketConn()

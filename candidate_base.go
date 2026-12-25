@@ -293,9 +293,25 @@ func (c *candidateBase) start(a *Agent, conn net.PacketConn, initializedCh <-cha
 	c.addrPortConn = asAddrPortReaderWriter(conn)
 	c.closeCh = make(chan struct{})
 	c.closedCh = make(chan struct{})
-	a.registerStartedCandidate(c)
+	mux := c.muxConn()
+	startReader := mux == nil || mux.addReader(c)
+	c.agent().registerStartedCandidate(c)
 
-	go c.recvLoop(initializedCh)
+	if startReader {
+		go c.recvLoop(initializedCh)
+	}
+}
+
+func (c *candidateBase) muxConn() readerMux {
+	var mux readerMux
+	switch conn := c.conn.(type) {
+	case *sharedAddrPortConn:
+		mux, _ = conn.underlying.(readerMux)
+	case *sharedPacketConn:
+		mux, _ = conn.underlying.(readerMux)
+	}
+
+	return mux
 }
 
 var bufferPool = sync.Pool{ // nolint:gochecknoglobals
@@ -306,10 +322,17 @@ var bufferPool = sync.Pool{ // nolint:gochecknoglobals
 	},
 }
 
+func (c *candidateBase) advanceMuxReader() {
+	if mux := c.muxConn(); mux != nil {
+		mux.advanceReader()
+	}
+}
+
 func (c *candidateBase) recvLoop(initializedCh <-chan struct{}) {
 	agent := c.agent()
 
 	defer close(c.closedCh)
+	defer c.advanceMuxReader()
 
 	select {
 	case <-initializedCh:
@@ -487,7 +510,13 @@ func (c *candidateBase) abortIO() error {
 		// Unblock recvLoop.
 		close(c.closeCh)
 
-		if err := c.conn.SetDeadline(time.Now()); err != nil {
+		if mux := c.muxConn(); mux != nil {
+			mux.removeWaitingReader(c)
+			// Interrupt shared writes only on agent shutdown, never during reader handoff.
+			if c.agent().loop.Err() != nil {
+				c.closeErr = c.conn.SetWriteDeadline(time.Now())
+			}
+		} else if err := c.conn.SetDeadline(time.Now()); err != nil {
 			c.closeErr = err
 		}
 

@@ -88,6 +88,7 @@ type Candidate interface {
 
 	addr() net.Addr
 	addrPort() netip.AddrPort
+	muxConn() readerMux
 	filterForLocationTracking() bool
 	agent() *Agent
 	context() context.Context

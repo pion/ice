@@ -177,6 +177,30 @@ func TestActiveTCP(t *testing.T) {
 	}
 }
 
+func TestTCPMuxSharedCandidatePacketOrder(t *testing.T) {
+	t.Cleanup(test.CheckRoutines(t))
+	defer test.TimeOut(10 * time.Second).Stop()
+	listener, err := net.ListenTCP(tcp4, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	mux := NewTCPMuxDefault(TCPMuxParams{Listener: listener, ReadBufferSize: 20})
+	t.Cleanup(func() { require.NoError(t, mux.Close()) })
+
+	rule := AddressRewriteRule{Local: "127.0.0.1", External: []string{"192.0.2.4"}, Mode: AddressRewriteAppend}
+	network := WithNetworkTypes([]NetworkType{NetworkTypeTCP4})
+	hostOnly := WithCandidateTypes([]CandidateType{CandidateTypeHost})
+	server, err := NewAgentWithOptions(network, hostOnly, WithTCPMux(mux), WithIncludeLoopback(),
+		WithMulticastDNSMode(MulticastDNSModeDisabled), WithPrflxAcceptanceMinWait(0),
+		WithCheckInterval(10*time.Millisecond), WithRenomination(DefaultNominationValueGenerator()), WithAddressRewriteRules(rule))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	// Establish one TCP connection shared by the listener and its alias.
+	client, err := NewAgentWithOptions(network, hostOnly, WithIncludeLoopback(), WithMulticastDNSMode(MulticastDNSModeDisabled),
+		WithIPFilter(net.IP.IsLoopback), WithRemoteIPFilter(net.IP.IsLoopback))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	testSharedMuxPacketOrder(t, server, client)
+}
+
 // Assert that Active TCP connectivity isn't established inside.
 // the main thread of the Agent.
 func TestActiveTCP_NonBlocking(t *testing.T) {
