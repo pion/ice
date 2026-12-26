@@ -141,6 +141,8 @@ type Agent struct {
 
 	// LRU of outbound Binding request Transaction IDs
 	pendingBindingRequests []bindingRequest
+	lastCheckSent          time.Time
+	nominationTimer        *time.Timer
 
 	// Address rewrite (1:1) IP mapping
 	addressRewriteMapper *addressRewriteMapper
@@ -759,6 +761,8 @@ func (a *Agent) initialCheckingTimeout() time.Duration {
 
 func (a *Agent) updateConnectionState(newState ConnectionState) {
 	if a.connectionState != newState {
+		a.stopNominationTimer()
+
 		// Connection has gone to failed, release all gathered candidates
 		if newState == ConnectionStateFailed {
 			a.removeUfragFromMux()
@@ -1231,6 +1235,8 @@ func (a *Agent) retargetKnownPairHolders(oldPair, newPair *CandidatePair) {
 	case *controllingSelector:
 		if s.nominatedPair == oldPair {
 			s.nominatedPair = newPair
+		} else if a.nominationTimer != nil {
+			a.nominationTimer.Reset(0) // The replacement may have a shorter acceptance wait.
 		}
 	case *liteSelector:
 		if cs, ok := s.pairCandidateSelector.(*controllingSelector); ok && cs.nominatedPair == oldPair {
@@ -1702,9 +1708,10 @@ func (a *Agent) sendBindingRequest(msg *stun.Message, local, remote Candidate) {
 		nominationValue = &nomination.Value
 	}
 
-	a.invalidatePendingBindingRequests(time.Now())
+	a.lastCheckSent = time.Now()
+	a.invalidatePendingBindingRequests(a.lastCheckSent)
 	a.pendingBindingRequests = append(a.pendingBindingRequests, bindingRequest{
-		timestamp:       time.Now(),
+		timestamp:       a.lastCheckSent,
 		transactionID:   msg.TransactionID,
 		destination:     remote.addrPort(),
 		local:           local,
@@ -2319,6 +2326,8 @@ func (a *Agent) setRole(isControlling bool) {
 func (a *Agent) setSelector() {
 	a.selectorLock.Lock()
 	defer a.selectorLock.Unlock()
+
+	a.stopNominationTimer()
 
 	var s pairCandidateSelector
 	if a.isControlling.Load() {

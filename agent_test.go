@@ -23,6 +23,7 @@ import (
 	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5/test"
 	"github.com/pion/transport/v5/vnet"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -660,7 +661,7 @@ func TestHandlePeerReflexive(t *testing.T) { //nolint:cyclop,maintidx
 			require.Same(t, updatedPair, sel.nominatedPair)
 			require.Equal(t, CandidateTypeHost, sel.nominatedPair.Local.Type())
 			require.Equal(t, CandidateTypeHost, sel.nominatedPair.Remote.Type())
-			require.True(t, updatedPair.nominated)
+			assert.False(t, updatedPair.nominated, "nomination awaits the success response")
 		}))
 	})
 
@@ -738,6 +739,55 @@ func TestHandlePeerReflexive(t *testing.T) { //nolint:cyclop,maintidx
 			require.Len(t, agent.remoteCandidates, 0)
 		}))
 	})
+}
+
+func TestAgentPacedNomination(t *testing.T) {
+	agent, err := NewAgentWithOptions(WithNet(newStubNet(t)), WithCheckInterval(time.Hour), WithSrflxAcceptanceMinWait(time.Hour))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, agent.Close()) }()
+
+	local, slow, fast := newHostLocal(t), newSrflxRemote(t), newHostRemote(t)
+	unreachable := newPrflxRemote(t)
+	local.conn = &mockPacketConnWithCapture{}
+	var pair *CandidatePair
+	var sent time.Time
+	require.NoError(t, agent.loop.Run(agent.loop, func(context.Context) {
+		agent.setRole(true)
+		agent.updateConnectionState(ConnectionStateChecking)
+		sel := agent.getSelector()
+		check := func(remote Candidate) *CandidatePair {
+			p := agent.addPair(local, remote)
+			sel.ContactCandidates()
+			req := agent.pendingBindingRequests[len(agent.pendingBindingRequests)-1]
+			if remote == fast {
+				// A preferred pair trickles in just before the response, but never answers.
+				agent.addPair(local, unreachable).setPriorityOverride(math.MaxUint64)
+			}
+			sel.HandleSuccessResponse(&stun.Message{TransactionID: req.transactionID}, local, remote, remote.addrPort())
+
+			return p
+		}
+
+		check(slow)
+		assert.NotNil(t, agent.nominationTimer)
+		pair = check(fast) // A better host pair must shorten the pending wait.
+		sel.ContactCandidates()
+		assert.Equal(t, uint64(1), agent.findPair(local, unreachable).RequestsSent())
+		sent = agent.lastCheckSent
+	}))
+
+	require.Eventually(t, func() bool { return pair.RequestsSent() >= 2 }, time.Second, time.Millisecond)
+	require.NoError(t, agent.loop.Run(agent.loop, func(context.Context) {
+		assert.GreaterOrEqual(t, agent.lastCheckSent.Sub(sent), 50*time.Millisecond)
+		assert.False(t, pair.nominated)
+		assert.Nil(t, agent.nominationTimer)
+		agent.lastCheckSent = time.Now() // Simulate agent tick immediately after nomination.
+		agent.getSelector().ContactCandidates()
+		if assert.Len(t, agent.pendingBindingRequests, 2) {
+			assert.False(t, agent.pendingBindingRequests[0].isUseCandidate)
+			assert.True(t, agent.pendingBindingRequests[1].isUseCandidate)
+		}
+	}))
 }
 
 func TestAddRemoteCandidateStoresCandidatesIndependentlyOfNetworkTypes(t *testing.T) {
