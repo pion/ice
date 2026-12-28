@@ -529,6 +529,24 @@ func (c *candidateBase) abortIO() error {
 	return c.closeErr
 }
 
+func (c *candidateBase) writeToWithTrafficClass(raw []byte, dst Candidate, class uint8) (int, error) {
+	var n int
+	var err error
+	switch conn := c.conn.(type) {
+	case *net.UDPConn:
+		n, err = writeTrafficClass(conn, raw, dst.addrPort(), class)
+	case *sharedAddrPortConn:
+		n, err = conn.writeWithTrafficClass(raw, dst.addrPort(), class)
+	default:
+		return 0, errors.ErrUnsupported
+	}
+	if err == nil {
+		c.seen(true)
+	}
+
+	return n, err
+}
+
 func (c *candidateBase) writeTo(raw []byte, dst Candidate) (int, error) {
 	var n int
 	var err error

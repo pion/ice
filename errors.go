@@ -10,6 +10,9 @@ import (
 )
 
 var (
+	// ErrInvalidTrafficClass indicates a DSCP or ECN outside its bit range.
+	ErrInvalidTrafficClass = errors.New("DSCP must fit six bits and ECN must fit two bits")
+
 	// ErrPort indicates malformed port is provided.
 	ErrPort = errors.New("invalid port")
 

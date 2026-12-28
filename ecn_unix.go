@@ -44,8 +44,8 @@ func newECNPacketReader(conn net.PacketConn) (packetReader, error) {
 	return func(buf []byte, attrs packetio.Attributes) (int, netip.AddrPort, packetio.Attributes, error) {
 		n, oobn, flags, addr, readErr := udp.ReadMsgUDPAddrPort(buf, oob[:])
 		if readErr == nil && flags&unix.MSG_CTRUNC == 0 {
-			if ecn, present := parseECN(oob[:oobn]); present {
-				attrs.Set(ecnAttributeKey, ecn)
+			if class, present := parseTrafficClass(oob[:oobn]); present {
+				attrs.Set(trafficClassAttributeKey, class)
 			}
 		}
 
@@ -53,7 +53,7 @@ func newECNPacketReader(conn net.PacketConn) (packetReader, error) {
 	}, nil
 }
 
-func parseECN(oob []byte) (ECN, bool) {
+func parseTrafficClass(oob []byte) (uint8, bool) {
 	ipv4Type := int32(unix.IP_TOS)
 	if runtime.GOOS != "linux" {
 		ipv4Type = unix.IP_RECVTOS
@@ -67,9 +67,9 @@ func parseECN(oob []byte) (ECN, bool) {
 		oob = rest
 		switch {
 		case header.Level == unix.IPPROTO_IP && header.Type == ipv4Type && len(data) == 1:
-			return ECN(data[0] & 0x03), true
+			return data[0], true
 		case header.Level == unix.IPPROTO_IPV6 && header.Type == unix.IPV6_TCLASS && len(data) == 4:
-			return ECN(binary.NativeEndian.Uint32(data) & 0x03), true
+			return uint8(binary.NativeEndian.Uint32(data) & 0xff), true
 		}
 	}
 
