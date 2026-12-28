@@ -4,6 +4,8 @@
 package ice
 
 import (
+	"context"
+	"math"
 	"net/netip"
 	"sync/atomic"
 	"time"
@@ -32,6 +34,9 @@ func responseSymmetric(pendingRequest *bindingRequest, local Candidate, remoteAd
 		addrPortEqual(pendingRequest.destination, remoteAddr)
 }
 
+// Pace nominations independently of ordinary retries using the default Ta from RFC 8445 Section 14.2.
+const nominationInterval = 50 * time.Millisecond
+
 type controllingSelector struct {
 	startTime     time.Time
 	agent         *Agent
@@ -52,21 +57,79 @@ func (s *controllingSelector) PendingNomination() *atomic.Pointer[pendingNominat
 	return &s.pendingNomination
 }
 
+func (a *Agent) stopNominationTimer() {
+	if a.nominationTimer != nil {
+		a.nominationTimer.Stop()
+		a.nominationTimer = nil
+	}
+}
+
+func (s *controllingSelector) acceptanceMinWait(c Candidate) time.Duration {
+	switch c.Type() {
+	case CandidateTypeHost:
+		return s.agent.hostAcceptanceMinWait
+	case CandidateTypeServerReflexive:
+		return s.agent.srflxAcceptanceMinWait
+	case CandidateTypePeerReflexive:
+		return s.agent.prflxAcceptanceMinWait
+	case CandidateTypeRelay:
+		return s.agent.relayAcceptanceMinWait
+	default:
+		s.log.Errorf("Invalid candidate type: %s", c.Type())
+
+		return math.MaxInt64
+	}
+}
+
 func (s *controllingSelector) isNominatable(c Candidate) bool {
-	switch {
-	case c.Type() == CandidateTypeHost:
-		return time.Since(s.startTime).Nanoseconds() >= s.agent.hostAcceptanceMinWait.Nanoseconds()
-	case c.Type() == CandidateTypeServerReflexive:
-		return time.Since(s.startTime).Nanoseconds() >= s.agent.srflxAcceptanceMinWait.Nanoseconds()
-	case c.Type() == CandidateTypePeerReflexive:
-		return time.Since(s.startTime).Nanoseconds() >= s.agent.prflxAcceptanceMinWait.Nanoseconds()
-	case c.Type() == CandidateTypeRelay:
-		return time.Since(s.startTime).Nanoseconds() >= s.agent.relayAcceptanceMinWait.Nanoseconds()
+	return time.Since(s.startTime) >= s.acceptanceMinWait(c)
+}
+
+// Give a higher-priority trickled pair its first check before falling back.
+func (s *controllingSelector) nominationCandidate() *CandidatePair {
+	best := s.agent.getBestValidCandidatePair()
+	for _, pair := range s.agent.checklist {
+		if pair.state != CandidatePairStateWaiting {
+			continue
+		}
+		if best == nil || pair.priority() > best.priority() {
+			best = pair
+		}
 	}
 
-	s.log.Errorf("Invalid candidate type: %s", c.Type())
+	return best
+}
 
-	return false
+// Recheck priority and acceptance waits when the nomination timer fires.
+func (s *controllingSelector) scheduleNomination() {
+	agent := s.agent
+	if s.nominatedPair != nil || agent.connectionState != ConnectionStateChecking {
+		return
+	}
+	pair := s.nominationCandidate()
+	if pair == nil || pair.state != CandidatePairStateSucceeded {
+		return
+	}
+
+	wait := max(s.acceptanceMinWait(pair.Local), s.acceptanceMinWait(pair.Remote))
+	delay := max(wait-time.Since(s.startTime), nominationInterval-time.Since(agent.lastCheckSent))
+	switch {
+	case delay <= 0:
+		s.nominatePair(pair)
+	case agent.nominationTimer != nil:
+		agent.nominationTimer.Reset(delay)
+	default:
+		agent.nominationTimer = time.AfterFunc(delay, s.onNominationTimer)
+	}
+}
+
+func (s *controllingSelector) onNominationTimer() {
+	agent := s.agent
+	_ = agent.loop.Run(agent.loop, func(context.Context) {
+		if agent.nominationTimer != nil && agent.getSelector() == s {
+			s.scheduleNomination()
+		}
+	})
 }
 
 func (s *controllingSelector) ContactCandidates() {
@@ -87,20 +150,30 @@ func (s *controllingSelector) ContactCandidates() {
 	case s.nominatedPair != nil:
 		s.nominatePair(s.nominatedPair)
 	default:
-		p := s.agent.getBestValidCandidatePair()
-		if p != nil && s.isNominatable(p.Local) && s.isNominatable(p.Remote) {
-			s.log.Tracef("Nominatable pair found, nominating (%s, %s)", p.Local, p.Remote)
-			p.nominated = true
-			s.nominatedPair = p
-			s.nominatePair(p)
+		s.checkAndNominate()
+	}
+}
 
-			return
-		}
+func (s *controllingSelector) checkAndNominate() {
+	p := s.nominationCandidate()
+	switch {
+	case p != nil && p.state == CandidatePairStateWaiting:
+		s.agent.pingAllCandidates()
+		// Schedule fallback in case the new pair never answers.
+		s.scheduleNomination()
+	case p != nil && s.isNominatable(p.Local) && s.isNominatable(p.Remote):
+		s.nominatePair(p)
+	default:
 		s.agent.pingAllCandidates()
 	}
 }
 
 func (s *controllingSelector) nominatePair(pair *CandidatePair) {
+	// A forced or periodic contact can follow a nomination before its reply.
+	if time.Since(s.agent.lastCheckSent) < nominationInterval {
+		return
+	}
+
 	// The controlling agent MUST include the USE-CANDIDATE attribute in
 	// order to nominate a candidate pair (Section 8.1.1).  The controlled
 	// agent MUST NOT include the USE-CANDIDATE attribute in a Binding
@@ -125,10 +198,12 @@ func (s *controllingSelector) nominatePair(pair *CandidatePair) {
 	}
 
 	s.log.Tracef("Ping STUN (nominate candidate pair) from %s to %s", pair.Local, pair.Remote)
+	s.agent.stopNominationTimer()
+	s.nominatedPair = pair
 	s.agent.sendBindingRequest(msg, pair.Local, pair.Remote)
 }
 
-func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local, remote Candidate) { //nolint:cyclop
+func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local, remote Candidate) {
 	s.agent.sendBindingSuccess(message, local, remote)
 
 	pair := s.agent.findPair(local, remote)
@@ -140,21 +215,6 @@ func (s *controllingSelector) HandleBindingRequest(message *stun.Message, local,
 		return
 	}
 	pair.UpdateRequestReceived()
-
-	if pair.state == CandidatePairStateSucceeded && s.nominatedPair == nil && s.agent.getSelectedPair() == nil {
-		bestPair := s.agent.getBestAvailableCandidatePair()
-		if bestPair == nil {
-			s.log.Tracef("No best pair available")
-		} else if bestPair.equal(pair) && s.isNominatable(pair.Local) && s.isNominatable(pair.Remote) {
-			s.log.Tracef(
-				"The candidate (%s, %s) is the best candidate available, marking it as nominated",
-				pair.Local,
-				pair.Remote,
-			)
-			s.nominatedPair = pair
-			s.nominatePair(pair)
-		}
-	}
 
 	s.agent.handleBindingRequestWithCustomHandler(message, local, remote, pair)
 }
@@ -203,22 +263,19 @@ func (s *controllingSelector) HandleSuccessResponse(
 	pair.state = CandidatePairStateSucceeded
 	s.log.Tracef("Found valid candidate pair: %s", pair)
 
-	// Handle nomination/renomination
-	if pendingRequest.isUseCandidate {
-		selectedPair := s.agent.getSelectedPair()
-
+	switch {
+	case !pendingRequest.isUseCandidate:
+		s.scheduleNomination()
+	case pendingRequest.nominationValue != nil:
 		// Apply a renomination only if its value is newer than the last applied response.
-		// If it's a standard nomination (no value), only set if no pair is selected yet
-		if pendingRequest.nominationValue != nil {
-			if s.lastNomination == nil || *pendingRequest.nominationValue > *s.lastNomination {
-				s.lastNomination = pendingRequest.nominationValue
-				s.log.Infof("Renomination success response received for pair %s (nomination value: %d), switching to this pair",
-					pair, *pendingRequest.nominationValue)
-				s.agent.setSelectedPair(pair)
-			}
-		} else if selectedPair == nil {
+		if s.lastNomination == nil || *pendingRequest.nominationValue > *s.lastNomination {
+			s.lastNomination = pendingRequest.nominationValue
+			s.log.Infof("Renomination success response received for pair %s (nomination value: %d), switching to this pair",
+				pair, *pendingRequest.nominationValue)
 			s.agent.setSelectedPair(pair)
 		}
+	case s.agent.getSelectedPair() == nil:
+		s.agent.setSelectedPair(pair)
 	}
 
 	pair.UpdateRoundTripTime(rtt)
