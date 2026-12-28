@@ -3338,6 +3338,94 @@ func TestAutomaticRenominationWithVNet(t *testing.T) {
 	require.Equal(t, testData, buf)
 }
 
+func TestAutomaticRenominationGivesUpOnSilentCandidate(t *testing.T) {
+	defer test.CheckRoutines(t)()
+	defer test.TimeOut(30 * time.Second).Stop()
+
+	loggerFactory := logging.NewDefaultLoggerFactory()
+
+	wan, err := vnet.NewRouter(&vnet.RouterConfig{CIDR: "0.0.0.0/0", LoggerFactory: loggerFactory})
+	require.NoError(t, err)
+
+	net0, err := vnet.NewNet(&vnet.NetConfig{StaticIPs: []string{"192.168.0.1"}})
+	require.NoError(t, err)
+	require.NoError(t, wan.AddNet(net0))
+
+	net1, err := vnet.NewNet(&vnet.NetConfig{StaticIPs: []string{"192.168.0.2"}})
+	require.NoError(t, err)
+	require.NoError(t, wan.AddNet(net1))
+
+	require.NoError(t, wan.Start())
+	defer wan.Stop() //nolint:errcheck
+
+	const maxBindingRequests = uint16(5)
+	keepaliveInterval := 15 * time.Millisecond
+	checkInterval := 15 * time.Millisecond
+	renominationInterval := 50 * time.Millisecond
+
+	gatherOptions := []GatherOption{WithNetworkTypes([]NetworkType{NetworkTypeUDP4})}
+	agent1, err := NewAgent(
+		WithMulticastDNSMode(MulticastDNSModeDisabled),
+		WithNet(net0),
+		WithKeepaliveInterval(keepaliveInterval),
+		WithCheckInterval(checkInterval),
+		WithMaxBindingRequests(maxBindingRequests),
+		WithRenomination(DefaultNominationValueGenerator()),
+		WithAutomaticRenomination(renominationInterval),
+	)
+	require.NoError(t, err)
+	defer agent1.Close() //nolint:errcheck
+
+	agent2, err := NewAgent(
+		WithMulticastDNSMode(MulticastDNSModeDisabled),
+		WithNet(net1),
+		WithKeepaliveInterval(keepaliveInterval),
+		WithCheckInterval(checkInterval),
+		WithRenomination(DefaultNominationValueGenerator()),
+	)
+	require.NoError(t, err)
+	defer agent2.Close() //nolint:errcheck
+
+	// Pass agent2 first (Accept/controlled) and agent1 second (Dial/controlling)
+	// so agent1 runs the controlling selector's automatic renomination keepalive loop.
+	conn2, conn1 := connectWithVNet(t, agent2, agent1, gatherOptions, gatherOptions)
+	defer conn1.Close() //nolint:errcheck
+	defer conn2.Close() //nolint:errcheck
+
+	// Add a remote candidate that will never answer STUN connectivity checks.
+	silentRemote, err := UnmarshalCandidate("999999999 1 udp 2130706431 192.168.0.99 9999 typ host")
+	require.NoError(t, err)
+	require.NoError(t, agent1.AddRemoteCandidate(silentRemote))
+
+	// Wait through many keepalive intervals (~30 intervals).
+	time.Sleep(450 * time.Millisecond)
+
+	var (
+		foundSilent   bool
+		silentStat    CandidatePairStats
+		foundSelected bool
+		selectedStat  CandidatePairStats
+	)
+	for _, stat := range agent1.GetCandidatePairsStats() {
+		switch {
+		case stat.RemoteCandidateID == silentRemote.ID():
+			foundSilent = true
+			silentStat = stat
+		case stat.Nominated:
+			foundSelected = true
+			selectedStat = stat
+		}
+	}
+
+	require.True(t, foundSilent, "expected candidate pair for silent remote candidate")
+	require.True(t, foundSelected, "expected nominated candidate pair")
+	assert.Equal(t, CandidatePairStateFailed, silentStat.State)
+	assert.Greater(t, silentStat.RequestsSent, uint64(0))
+	assert.LessOrEqual(t, silentStat.RequestsSent, uint64(maxBindingRequests+2))
+	assert.Equal(t, CandidatePairStateSucceeded, selectedStat.State)
+	assert.Greater(t, selectedStat.RequestsSent, uint64(maxBindingRequests+2))
+}
+
 // TestAutomaticRenominationRTTImprovement tests that automatic renomination
 // triggers when RTT significantly improves.
 func TestAutomaticRenominationRTTImprovement(t *testing.T) {
