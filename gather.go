@@ -1253,6 +1253,8 @@ func (a *Agent) gatherCandidatesRelay(ctx context.Context, urls []*stun.URI, gen
 						LoggerFactory:          a.loggerFactory,
 						Net:                    a.net,
 						RequestedAddressFamily: requestedFamily,
+						// Avoid blocking the agent loop on a TURN round trip. ICE retries lost checks.
+						AsyncCreatePermission: true,
 					}
 					if needsTURNServerAddr {
 						clientConfig.TURNServerAddr = turnServerAddr
