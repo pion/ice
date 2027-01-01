@@ -1065,6 +1065,52 @@ func TestKeepAliveCandidatesForRenomination(t *testing.T) {
 		// Succeeded pair should remain succeeded
 		assert.Equal(t, CandidatePairStateSucceeded, pair1.state)
 	})
+
+	t.Run("Marks unanswered in-progress pairs as failed after maxBindingRequests", func(t *testing.T) {
+		localHost1, localHost2, remoteHost := createTestCandidates()
+
+		agent := bareAgentForPing()
+		agent.log = logging.NewDefaultLoggerFactory().NewLogger("test")
+		agent.automaticRenomination = true
+		agent.enableRenomination = true
+		agent.renominationInterval = 100 * time.Millisecond
+		agent.maxBindingRequests = 3
+		agent.remoteUfrag = selectionTestRemoteUfrag
+		agent.localUfrag = selectionTestLocalUfrag
+		agent.remotePwd = selectionTestPassword
+		agent.tieBreaker = 1
+		agent.isControlling.Store(true)
+		agent.setSelector()
+
+		succeededPair := agent.addPair(localHost1, remoteHost)
+		succeededPair.state = CandidatePairStateSucceeded
+
+		silentPair := agent.addPair(localHost2, remoteHost)
+		silentPair.state = CandidatePairStateWaiting
+
+		// Mirror pingAllCandidates: allow maxBindingRequests + 1 attempts while in-progress.
+		for i := 0; i <= int(agent.maxBindingRequests); i++ {
+			agent.keepAliveCandidatesForRenomination()
+			assert.Equal(t, CandidatePairStateInProgress, silentPair.state)
+			assert.Equal(t, uint16(i+1), silentPair.bindingRequestCount)
+			assert.Equal(t, CandidatePairStateSucceeded, succeededPair.state)
+		}
+
+		// Next keepalive exceeds maxBindingRequests and marks the silent pair as failed.
+		agent.keepAliveCandidatesForRenomination()
+		assert.Equal(t, CandidatePairStateFailed, silentPair.state)
+		assert.Equal(t, agent.maxBindingRequests+1, silentPair.bindingRequestCount)
+		assert.Equal(t, CandidatePairStateSucceeded, succeededPair.state)
+
+		// Subsequent keepalives must not keep pinging the failed pair, while succeeded pairs keep pinging.
+		for range 5 {
+			agent.keepAliveCandidatesForRenomination()
+		}
+		assert.Equal(t, CandidatePairStateFailed, silentPair.state)
+		assert.Equal(t, agent.maxBindingRequests+1, silentPair.bindingRequestCount)
+		assert.Equal(t, CandidatePairStateSucceeded, succeededPair.state)
+		assert.Equal(t, uint16(0), succeededPair.bindingRequestCount)
+	})
 }
 
 // TestRenominationAcceptance verifies that the controlled agent correctly

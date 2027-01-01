@@ -629,11 +629,11 @@ func (a *Agent) pingAllCandidates() {
 	}
 }
 
-// keepAliveCandidatesForRenomination pings all candidate pairs to keep them tested
+// keepAliveCandidatesForRenomination pings candidate pairs to keep them tested
 // and ready for automatic renomination. Unlike pingAllCandidates, this:
-// - Pings pairs in succeeded state to keep RTT measurements fresh
-// - Ignores maxBindingRequests limit (we want to keep testing alternate paths)
-// - Only pings pairs that are not failed.
+// - Pings pairs in succeeded state without a binding request limit to keep RTT measurements fresh
+// - Enforces maxBindingRequests for waiting and in-progress pairs before marking them as failed
+// - Skips failed pairs.
 func (a *Agent) keepAliveCandidatesForRenomination() {
 	a.log.Trace("Keep alive candidates for automatic renomination")
 
@@ -646,14 +646,24 @@ func (a *Agent) keepAliveCandidatesForRenomination() {
 		case CandidatePairStateFailed:
 			// Skip failed pairs
 			continue
-		case CandidatePairStateWaiting:
-			// Transition waiting pairs to in-progress
-			pair.state = CandidatePairStateInProgress
-		case CandidatePairStateInProgress, CandidatePairStateSucceeded:
-			// Continue pinging in-progress and succeeded pairs
+		case CandidatePairStateWaiting, CandidatePairStateInProgress:
+			if pair.state == CandidatePairStateWaiting {
+				pair.state = CandidatePairStateInProgress
+			}
+			if pair.bindingRequestCount > a.maxBindingRequests {
+				a.log.Tracef("Maximum requests reached for pair %s, marking it as failed", pair)
+				pair.state = CandidatePairStateFailed
+
+				continue
+			}
+
+			pair.bindingRequestCount++
+		case CandidatePairStateSucceeded:
+			// Continue pinging succeeded pairs without a limit
+			// to keep RTT measurements fresh for renomination decisions
 		}
 
-		// Ping all non-failed pairs (including succeeded ones)
+		// Ping non-failed pairs (including succeeded ones)
 		// to keep RTT measurements fresh for renomination decisions
 		a.getSelector().PingCandidate(pair.Local, pair.Remote)
 	}
