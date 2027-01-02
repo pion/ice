@@ -98,15 +98,15 @@ func TestListenUDP(t *testing.T) {
 
 	ip := localAddrs[0].addr.AsSlice()
 
-	conn, err := listenUDPInPortRange(agent.net, agent.log, 0, 0, udp, &net.UDPAddr{IP: ip, Port: 0})
+	conn, err := listenUDPInPortRange(t.Context(), agent.net, agent.log, 0, 0, udp, &net.UDPAddr{IP: ip, Port: 0})
 	require.NoError(t, err, "listenUDP error with no port restriction")
 	require.NotNil(t, conn, "listenUDP error with no port restriction return a nil conn")
 	require.NoError(t, conn.Close())
 
-	_, err = listenUDPInPortRange(agent.net, agent.log, 4999, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
+	_, err = listenUDPInPortRange(t.Context(), agent.net, agent.log, 4999, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
 	require.ErrorIs(t, err, ErrPort, "listenUDP with invalid port range did not return ErrPort")
 
-	fixedConn, err := listenUDPInPortRange(agent.net, agent.log, 5000, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
+	fixedConn, err := listenUDPInPortRange(t.Context(), agent.net, agent.log, 5000, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
 	require.NoError(t, err)
 	require.NotNil(t, fixedConn)
 	t.Cleanup(func() { require.NoError(t, fixedConn.Close()) })
@@ -121,7 +121,7 @@ func TestListenUDP(t *testing.T) {
 	result := make([]int, 0, total)
 	portRange := make([]int, 0, total)
 	for i := range total {
-		boundConn, listenErr := listenUDPInPortRange(agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
+		boundConn, listenErr := listenUDPInPortRange(t.Context(), agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
 		require.NoError(t, listenErr)
 		require.NotNil(t, boundConn)
 		t.Cleanup(func() { require.NoError(t, boundConn.Close()) })
@@ -135,7 +135,7 @@ func TestListenUDP(t *testing.T) {
 		portRange = append(portRange, portMin+i)
 	}
 	require.ElementsMatch(t, portRange, result)
-	_, err = listenUDPInPortRange(agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
+	_, err = listenUDPInPortRange(t.Context(), agent.net, agent.log, portMax, portMin, udp, &net.UDPAddr{IP: ip, Port: 0})
 	require.ErrorIs(t, err, ErrPort, "listenUDP with port restriction [%d, %d], did not return ErrPort", portMin, portMax)
 }
 
@@ -2779,15 +2779,15 @@ func TestVNetGather(t *testing.T) { //nolint:cyclop
 
 		ip := localAddrs[0].addr.AsSlice()
 
-		conn, err := listenUDPInPortRange(agent.net, agent.log, 0, 0, udp, &net.UDPAddr{IP: ip, Port: 0})
+		conn, err := listenUDPInPortRange(t.Context(), agent.net, agent.log, 0, 0, udp, &net.UDPAddr{IP: ip, Port: 0})
 		require.NoError(t, err)
 		require.NotNil(t, conn)
 		require.NoError(t, conn.Close())
 
-		_, err = listenUDPInPortRange(agent.net, agent.log, 4999, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
+		_, err = listenUDPInPortRange(t.Context(), agent.net, agent.log, 4999, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
 		require.ErrorIs(t, ErrPort, err)
 
-		conn, err = listenUDPInPortRange(agent.net, agent.log, 5000, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
+		conn, err = listenUDPInPortRange(t.Context(), agent.net, agent.log, 5000, 5000, udp, &net.UDPAddr{IP: ip, Port: 0})
 		require.NoError(t, err)
 		require.NotNil(t, conn)
 		defer func() {
